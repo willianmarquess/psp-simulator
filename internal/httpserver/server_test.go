@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,22 +10,67 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/willianmarquess/psp-simulator/internal/cob"
+	"github.com/willianmarquess/psp-simulator/internal/pixspec"
 )
+
+type cobCreatorStub struct {
+	err error
+}
+
+type cobValidatorStub struct{}
+
+func (cobValidatorStub) ValidateCobCreate(body []byte) (pixspec.CobSolicitada, error) {
+	var request pixspec.CobSolicitada
+	if err := json.Unmarshal(body, &request); err != nil {
+		return pixspec.CobSolicitada{}, err
+	}
+	return request, nil
+}
+
+func (s *cobCreatorStub) Create(_ context.Context, txID string, request pixspec.CobSolicitada) (pixspec.CobGerada, error) {
+	if s.err != nil {
+		return pixspec.CobGerada{}, s.err
+	}
+	response := pixspec.CobGerada{Chave: request.Chave, Txid: txID, Status: pixspec.CobStatusATIVA}
+	response.Calendario.Criacao = time.Date(2026, time.November, 29, 12, 30, 0, 0, time.UTC)
+	response.Calendario.Expiracao = 86400
+	response.Valor.Original = request.Valor.Original
+	return response, nil
+}
 
 func TestOperationalEndpoints(t *testing.T) {
 	ready := true
-	server := New(Config{ServiceName: "test-service", Addr: ":0", ShutdownTimeout: time.Second, ReadinessTimeout: time.Second, Spec: []byte("openapi: 3.0.0\n"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), CheckReadiness: func(context.Context) error {
-		if ready {
-			return nil
-		}
-		return errors.New("database unavailable")
-	}})
+	creator := &cobCreatorStub{}
+	server := New(Config{
+		ServiceName:      "test-service",
+		Addr:             ":0",
+		ShutdownTimeout:  time.Second,
+		ReadinessTimeout: time.Second,
+		Spec:             []byte("openapi: 3.0.0\n"),
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		CheckReadiness: func(context.Context) error {
+			if ready {
+				return nil
+			}
+			return errors.New("database unavailable")
+		},
+		CobCreator:   creator,
+		CobValidator: cobValidatorStub{},
+	})
+
 	tests := []struct {
 		name       string
 		path       string
 		wantStatus int
 		wantBody   string
-	}{{name: "liveness", path: "/healthz", wantStatus: 200, wantBody: `"pix_spec_version":"2.10.0"`}, {name: "readiness", path: "/readyz", wantStatus: 200, wantBody: `"status":"ready"`}, {name: "OpenAPI", path: "/openapi/pix.yaml", wantStatus: 200, wantBody: "openapi: 3.0.0"}}
+	}{
+		{name: "liveness", path: "/healthz", wantStatus: 200, wantBody: `"pix_spec_version":"2.10.0"`},
+		{name: "readiness", path: "/readyz", wantStatus: 200, wantBody: `"status":"ready"`},
+		{name: "OpenAPI", path: "/openapi/pix.yaml", wantStatus: 200, wantBody: "openapi: 3.0.0"},
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			response, err := server.app.Test(httptest.NewRequest("GET", tt.path, nil))
@@ -41,6 +87,7 @@ func TestOperationalEndpoints(t *testing.T) {
 			}
 		})
 	}
+
 	ready = false
 	response, err := server.app.Test(httptest.NewRequest("GET", "/readyz", nil))
 	if err != nil {
@@ -50,4 +97,39 @@ func TestOperationalEndpoints(t *testing.T) {
 	if response.StatusCode != 503 {
 		t.Errorf("readiness status = %d, want 503", response.StatusCode)
 	}
+
+	t.Run("create cob", func(t *testing.T) {
+		body := `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`
+		request := httptest.NewRequest("PUT", "/cob/TXID1234567890123456789012", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		var generated pixspec.CobGerada
+		if err := json.NewDecoder(response.Body).Decode(&generated); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		if response.StatusCode != 201 || generated.Txid != "TXID1234567890123456789012" {
+			t.Errorf("PUT /cob response = (%d, %q), want (201, %q)", response.StatusCode, generated.Txid, "TXID1234567890123456789012")
+		}
+	})
+
+	t.Run("invalid cob", func(t *testing.T) {
+		creator.err = cob.ErrInvalid
+		request := httptest.NewRequest("PUT", "/cob/invalid", strings.NewReader(`{"calendario":{},"chave":"key","valor":{"original":"10.00"}}`))
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 400 || !strings.Contains(string(body), "RequisicaoInvalida") {
+			t.Errorf("PUT /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
+		}
+	})
 }

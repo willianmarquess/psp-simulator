@@ -1,0 +1,44 @@
+package pixspec
+
+import (
+	"os"
+	"testing"
+)
+
+func TestValidatorValidateCobCreate(t *testing.T) {
+	spec, err := os.ReadFile("../../api/openapi/bacen/pix-2.10.0.yaml")
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	validator, err := NewValidator(spec)
+	if err != nil {
+		t.Fatalf("NewValidator() error = %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "valid", body: `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`},
+		{name: "missing chave", body: `{"calendario":{},"valor":{"original":"10.00"}}`, wantErr: true},
+		{name: "invalid amount", body: `{"calendario":{},"chave":"key","valor":{"original":"10"}}`, wantErr: true},
+		{name: "invalid debtor", body: `{"calendario":{},"chave":"key","valor":{"original":"10.00"},"devedor":{"cpf":"123","nome":"Teste"}}`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := validator.ValidateCobCreate([]byte(tt.body))
+			if gotErr := err != nil; gotErr != tt.wantErr {
+				t.Errorf("ValidateCobCreate(%q) error = %v, want error presence = %t", tt.body, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestNewValidatorRejectsInvalidDocument(t *testing.T) {
+	_, err := NewValidator([]byte("openapi: invalid"))
+	if err == nil {
+		t.Errorf("NewValidator() error = %v, want OpenAPI validation error", err)
+	}
+}

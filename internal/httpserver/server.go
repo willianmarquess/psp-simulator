@@ -22,6 +22,8 @@ type Config struct {
 	Spec             []byte
 	Logger           *slog.Logger
 	CheckReadiness   ReadinessCheck
+	CobCreator       CobCreator
+	CobValidator     CobRequestValidator
 }
 type Server struct {
 	app              *fiber.App
@@ -42,6 +44,20 @@ type problem struct {
 	Detail   string `json:"detail,omitempty"`
 	Instance string `json:"instance,omitempty"`
 }
+type apiError struct {
+	status int
+	typeID string
+	title  string
+	detail string
+}
+
+func (e *apiError) Error() string {
+	return e.detail
+}
+
+func newAPIError(status int, typeID, title, detail string) error {
+	return &apiError{status: status, typeID: typeID, title: title, detail: detail}
+}
 
 func New(cfg Config) *Server {
 	server := &Server{addr: cfg.Addr, shutdownTimeout: cfg.ShutdownTimeout, readinessTimeout: cfg.ReadinessTimeout, checkReadiness: cfg.CheckReadiness}
@@ -56,6 +72,9 @@ func New(cfg Config) *Server {
 		c.Set(fiber.HeaderContentType, "application/yaml")
 		return c.Send(cfg.Spec)
 	})
+	if cfg.CobCreator != nil && cfg.CobValidator != nil {
+		registerCobRoutes(server.app, cfg.CobCreator, cfg.CobValidator)
+	}
 	server.app.Use(swaggerui.New(swaggerui.Config{BasePath: "/", Path: "docs", Title: "PSP Simulator - Pix API", FileContent: cfg.Spec}))
 	return server
 }
@@ -79,13 +98,24 @@ func (s *Server) readiness(c fiber.Ctx) error {
 func (s *Server) errorHandler(logger *slog.Logger) fiber.ErrorHandler {
 	return func(c fiber.Ctx, err error) error {
 		status := fiber.StatusInternalServerError
+		typeID := "about:blank"
+		title := http.StatusText(status)
+		detail := "request could not be completed"
+		var apiErr *apiError
+		if errors.As(err, &apiErr) {
+			status = apiErr.status
+			typeID = "https://pix.bcb.gov.br/api/v2/error/" + apiErr.typeID
+			title = apiErr.title
+			detail = apiErr.detail
+		}
 		var fiberErr *fiber.Error
-		if errors.As(err, &fiberErr) {
+		if apiErr == nil && errors.As(err, &fiberErr) {
 			status = fiberErr.Code
+			title = http.StatusText(status)
 		}
 		logger.ErrorContext(context.Background(), "request failed", "method", c.Method(), "path", c.Path(), "status", status, "error", err)
 		c.Set(fiber.HeaderContentType, "application/problem+json")
-		return c.Status(status).JSON(problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Detail: "request could not be completed", Instance: c.Path()})
+		return c.Status(status).JSON(problem{Type: typeID, Title: title, Status: status, Detail: detail, Instance: c.Path()})
 	}
 }
 func requestLogger(logger *slog.Logger, errorHandler fiber.ErrorHandler) fiber.Handler {
