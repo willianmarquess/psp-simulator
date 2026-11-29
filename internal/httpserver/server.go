@@ -23,6 +23,7 @@ type Config struct {
 	Logger           *slog.Logger
 	CheckReadiness   ReadinessCheck
 	CobCreator       CobCreator
+	CobReader        CobReader
 	CobValidator     CobRequestValidator
 }
 type Server struct {
@@ -72,8 +73,8 @@ func New(cfg Config) *Server {
 		c.Set(fiber.HeaderContentType, "application/yaml")
 		return c.Send(cfg.Spec)
 	})
-	if cfg.CobCreator != nil && cfg.CobValidator != nil {
-		registerCobRoutes(server.app, cfg.CobCreator, cfg.CobValidator)
+	if cfg.CobCreator != nil && cfg.CobReader != nil && cfg.CobValidator != nil {
+		registerCobRoutes(server.app, cfg.CobCreator, cfg.CobReader, cfg.CobValidator)
 	}
 	server.app.Use(swaggerui.New(swaggerui.Config{BasePath: "/", Path: "docs", Title: "PSP Simulator - Pix API", FileContent: cfg.Spec}))
 	return server

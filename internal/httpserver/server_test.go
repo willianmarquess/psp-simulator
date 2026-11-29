@@ -40,6 +40,20 @@ func (s *cobCreatorStub) Create(_ context.Context, txID string, request pixspec.
 	return response, nil
 }
 
+func (s *cobCreatorStub) Get(_ context.Context, txID string, revision *pixspec.Revisao) (pixspec.CobCompleta, error) {
+	if s.err != nil {
+		return pixspec.CobCompleta{}, s.err
+	}
+	response := pixspec.CobCompleta{Status: pixspec.CobStatusATIVA}
+	response.Txid = &txID
+	response.Revisao = revision
+	if response.Revisao == nil {
+		current := int32(0)
+		response.Revisao = &current
+	}
+	return response, nil
+}
+
 func TestOperationalEndpoints(t *testing.T) {
 	ready := true
 	creator := &cobCreatorStub{}
@@ -57,6 +71,7 @@ func TestOperationalEndpoints(t *testing.T) {
 			return errors.New("database unavailable")
 		},
 		CobCreator:   creator,
+		CobReader:    creator,
 		CobValidator: cobValidatorStub{},
 	})
 
@@ -130,6 +145,56 @@ func TestOperationalEndpoints(t *testing.T) {
 		}
 		if response.StatusCode != 400 || !strings.Contains(string(body), "RequisicaoInvalida") {
 			t.Errorf("PUT /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
+		}
+	})
+
+	t.Run("get cob", func(t *testing.T) {
+		creator.err = nil
+		request := httptest.NewRequest("GET", "/cob/TXID1234567890123456789012?revisao=0", nil)
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		var complete pixspec.CobCompleta
+		if err := json.NewDecoder(response.Body).Decode(&complete); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		if response.StatusCode != 200 || complete.Txid == nil || *complete.Txid != "TXID1234567890123456789012" {
+			t.Errorf("GET /cob response = (%d, %v), want (200, %q)", response.StatusCode, complete.Txid, "TXID1234567890123456789012")
+		}
+	})
+
+	t.Run("invalid cob revision", func(t *testing.T) {
+		request := httptest.NewRequest("GET", "/cob/TXID1234567890123456789012?revisao=invalid", nil)
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 400 || !strings.Contains(string(body), "CobConsultaInvalida") {
+			t.Errorf("GET /cob invalid revision response = (%d, %q), want 400 problem", response.StatusCode, body)
+		}
+	})
+
+	t.Run("cob not found", func(t *testing.T) {
+		creator.err = cob.ErrNotFound
+		request := httptest.NewRequest("GET", "/cob/TXID1234567890123456789012", nil)
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 404 || !strings.Contains(string(body), "CobNaoEncontrado") {
+			t.Errorf("GET /cob missing response = (%d, %q), want 404 problem", response.StatusCode, body)
 		}
 	})
 }

@@ -60,3 +60,14 @@ func (r *cobRepository) Put(ctx context.Context, record cob.Record) ([]byte, err
 	}
 	return append([]byte(nil), record.Response...), nil
 }
+
+func (r *cobRepository) Get(ctx context.Context, txID string) ([]byte, error) {
+	var response []byte
+	if err := r.pool.QueryRow(ctx, "SELECT response FROM cob WHERE txid = $1", txID).Scan(&response); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, cob.ErrNotFound
+		}
+		return nil, fmt.Errorf("query charge: %w", err)
+	}
+	return response, nil
+}

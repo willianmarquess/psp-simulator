@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -14,12 +15,17 @@ type CobCreator interface {
 	Create(context.Context, string, pixspec.CobSolicitada) (pixspec.CobGerada, error)
 }
 
+type CobReader interface {
+	Get(context.Context, string, *pixspec.Revisao) (pixspec.CobCompleta, error)
+}
+
 type CobRequestValidator interface {
 	ValidateCobCreate([]byte) (pixspec.CobSolicitada, error)
 }
 
-func registerCobRoutes(app *fiber.App, creator CobCreator, validator CobRequestValidator) {
+func registerCobRoutes(app *fiber.App, creator CobCreator, reader CobReader, validator CobRequestValidator) {
 	app.Put("/cob/:txid", createCob(creator, validator))
+	app.Get("/cob/:txid", getCob(reader))
 }
 
 func createCob(creator CobCreator, validator CobRequestValidator) fiber.Handler {
@@ -42,5 +48,35 @@ func createCob(creator CobCreator, validator CobRequestValidator) fiber.Handler 
 		}
 
 		return c.Status(fiber.StatusCreated).JSON(response)
+	}
+}
+
+func getCob(reader CobReader) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		var revision *pixspec.Revisao
+		if c.Request().URI().QueryArgs().Has("revisao") {
+			value, err := strconv.ParseInt(c.Query("revisao"), 10, 32)
+			if err != nil || value < 0 {
+				return newAPIError(fiber.StatusBadRequest, "CobConsultaInvalida", "Consulta de Cobrança Inválida", "O parâmetro revisao não respeita o contrato da API Pix")
+			}
+			parsed := pixspec.Revisao(value)
+			revision = &parsed
+		}
+
+		response, err := reader.Get(c.Context(), c.Params("txid"), revision)
+		if err != nil {
+			switch {
+			case errors.Is(err, cob.ErrRevisionNotFound):
+				return newAPIError(fiber.StatusBadRequest, "CobConsultaInvalida", "Consulta de Cobrança Inválida", "A revisão informada não existe para a cobrança")
+			case errors.Is(err, cob.ErrNotFound):
+				return newAPIError(fiber.StatusNotFound, "CobNaoEncontrado", "Cobrança Não Encontrada", "Cobrança não encontrada para o txid informado")
+			case errors.Is(err, cob.ErrUnavailable):
+				return newAPIError(fiber.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço Indisponível", "O serviço não está disponível no momento")
+			default:
+				return err
+			}
+		}
+
+		return c.JSON(response)
 	}
 }

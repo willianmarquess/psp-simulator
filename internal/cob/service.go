@@ -13,11 +13,13 @@ import (
 )
 
 var (
-	ErrConflict    = errors.New("charge conflicts with existing txid")
-	ErrInvalid     = errors.New("invalid charge")
-	ErrUnavailable = errors.New("charge repository unavailable")
-	txIDPattern    = regexp.MustCompile(`^[a-zA-Z0-9]{26,35}$`)
-	amountPattern  = regexp.MustCompile(`^\d{1,10}\.\d{2}$`)
+	ErrConflict         = errors.New("charge conflicts with existing txid")
+	ErrInvalid          = errors.New("invalid charge")
+	ErrNotFound         = errors.New("charge not found")
+	ErrRevisionNotFound = errors.New("charge revision not found")
+	ErrUnavailable      = errors.New("charge repository unavailable")
+	txIDPattern         = regexp.MustCompile(`^[a-zA-Z0-9]{26,35}$`)
+	amountPattern       = regexp.MustCompile(`^\d{1,10}\.\d{2}$`)
 )
 
 type Record struct {
@@ -29,6 +31,7 @@ type Record struct {
 
 type Repository interface {
 	Put(context.Context, Record) ([]byte, error)
+	Get(context.Context, string) ([]byte, error)
 }
 
 type Service struct {
@@ -71,6 +74,29 @@ func (s *Service) Create(ctx context.Context, txID string, request pixspec.CobSo
 	var response pixspec.CobGerada
 	if err := json.Unmarshal(stored, &response); err != nil {
 		return pixspec.CobGerada{}, fmt.Errorf("decode stored charge: %w", err)
+	}
+	return response, nil
+}
+
+func (s *Service) Get(ctx context.Context, txID string, revision *pixspec.Revisao) (pixspec.CobCompleta, error) {
+	if !txIDPattern.MatchString(txID) {
+		return pixspec.CobCompleta{}, ErrNotFound
+	}
+	if revision != nil && *revision != 0 {
+		return pixspec.CobCompleta{}, ErrRevisionNotFound
+	}
+
+	stored, err := s.repository.Get(ctx, txID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return pixspec.CobCompleta{}, err
+		}
+		return pixspec.CobCompleta{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+
+	var response pixspec.CobCompleta
+	if err := json.Unmarshal(stored, &response); err != nil {
+		return pixspec.CobCompleta{}, fmt.Errorf("decode stored charge: %w", err)
 	}
 	return response, nil
 }
