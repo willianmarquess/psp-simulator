@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -27,17 +28,90 @@ type CobReviser interface {
 	Revise(context.Context, string, pixspec.CobRevisada) (pixspec.CobGerada, error)
 }
 
+type CobLister interface {
+	List(context.Context, cob.ListFilter) (pixspec.CobsConsultadas, error)
+}
+
 type CobRequestValidator interface {
 	ValidateCobCreate([]byte) (pixspec.CobSolicitada, error)
 	ValidateCobGenerate([]byte) (pixspec.CobSolicitada, error)
 	ValidateCobRevise([]byte) (pixspec.CobRevisada, error)
 }
 
-func registerCobRoutes(app *fiber.App, creator CobCreator, generator CobGenerator, reader CobReader, reviser CobReviser, validator CobRequestValidator) {
+func registerCobRoutes(app *fiber.App, creator CobCreator, generator CobGenerator, reader CobReader, reviser CobReviser, lister CobLister, validator CobRequestValidator) {
 	app.Put("/cob/:txid", createCob(creator, validator))
 	app.Post("/cob", createGeneratedCob(generator, validator))
+	app.Get("/cob", listCob(lister))
 	app.Get("/cob/:txid", getCob(reader))
 	app.Patch("/cob/:txid", reviseCob(reviser, validator))
+}
+
+func listCob(lister CobLister) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		filter, err := cobListFilter(c)
+		if err != nil {
+			return newAPIError(fiber.StatusBadRequest, "CobConsultaInvalida", "Consulta de Cobrança Inválida", "Os parâmetros de consulta não respeitam o contrato da API Pix")
+		}
+		response, err := lister.List(c.Context(), filter)
+		if err != nil {
+			switch {
+			case errors.Is(err, cob.ErrInvalid):
+				return newAPIError(fiber.StatusBadRequest, "CobConsultaInvalida", "Consulta de Cobrança Inválida", "Os parâmetros de consulta não respeitam o contrato da API Pix")
+			case errors.Is(err, cob.ErrUnavailable):
+				return newAPIError(fiber.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço Indisponível", "O serviço não está disponível no momento")
+			default:
+				return err
+			}
+		}
+		return c.JSON(response)
+	}
+}
+
+func cobListFilter(c fiber.Ctx) (cob.ListFilter, error) {
+	start, err := time.Parse(time.RFC3339, c.Query("inicio"))
+	if err != nil {
+		return cob.ListFilter{}, err
+	}
+	end, err := time.Parse(time.RFC3339, c.Query("fim"))
+	if err != nil {
+		return cob.ListFilter{}, err
+	}
+	filter := cob.ListFilter{Start: start, End: end, PageSize: 100}
+	if c.Request().URI().QueryArgs().Has("cpf") {
+		value := c.Query("cpf")
+		filter.CPF = &value
+	}
+	if c.Request().URI().QueryArgs().Has("cnpj") {
+		value := c.Query("cnpj")
+		filter.CNPJ = &value
+	}
+	if c.Request().URI().QueryArgs().Has("locationPresente") {
+		raw := c.Query("locationPresente")
+		if raw != "true" && raw != "false" {
+			return cob.ListFilter{}, errors.New("invalid location presence filter")
+		}
+		value := raw == "true"
+		filter.LocationPresent = &value
+	}
+	if c.Request().URI().QueryArgs().Has("status") {
+		value := c.Query("status")
+		filter.Status = &value
+	}
+	if c.Request().URI().QueryArgs().Has("paginacao.paginaAtual") {
+		value, err := strconv.ParseInt(c.Query("paginacao.paginaAtual"), 10, 32)
+		if err != nil {
+			return cob.ListFilter{}, err
+		}
+		filter.Page = int32(value)
+	}
+	if c.Request().URI().QueryArgs().Has("paginacao.itensPorPagina") {
+		value, err := strconv.ParseInt(c.Query("paginacao.itensPorPagina"), 10, 32)
+		if err != nil {
+			return cob.ListFilter{}, err
+		}
+		filter.PageSize = int32(value)
+	}
+	return filter, nil
 }
 
 func createGeneratedCob(generator CobGenerator, validator CobRequestValidator) fiber.Handler {

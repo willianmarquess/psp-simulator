@@ -3,8 +3,10 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -132,4 +134,54 @@ func (r *cobRepository) Revise(ctx context.Context, txID string, revise cob.Revi
 		return nil, fmt.Errorf("commit charge revision: %w", err)
 	}
 	return append([]byte(nil), revision.Response...), nil
+}
+
+func (r *cobRepository) List(ctx context.Context, filter cob.ListFilter) (cob.ListPage, error) {
+	conditions := []string{"created_at >= $1", "created_at <= $2"}
+	args := []any{filter.Start, filter.End}
+	addCondition := func(condition string, value any) {
+		args = append(args, value)
+		conditions = append(conditions, fmt.Sprintf(condition, len(args)))
+	}
+	if filter.CPF != nil {
+		addCondition("response #>> '{devedor,cpf}' = $%d", *filter.CPF)
+	}
+	if filter.CNPJ != nil {
+		addCondition("response #>> '{devedor,cnpj}' = $%d", *filter.CNPJ)
+	}
+	if filter.LocationPresent != nil {
+		addCondition("(response ? 'loc') = $%d", *filter.LocationPresent)
+	}
+	if filter.Status != nil {
+		addCondition("response ->> 'status' = $%d", *filter.Status)
+	}
+	args = append(args, filter.PageSize)
+	limitPlaceholder := len(args)
+	args = append(args, int64(filter.Page)*int64(filter.PageSize))
+	offsetPlaceholder := len(args)
+	query := fmt.Sprintf(`
+		WITH filtered AS (
+			SELECT txid, response, created_at
+			FROM cob
+			WHERE %s
+		), paged AS (
+			SELECT txid, response, created_at
+			FROM filtered
+			ORDER BY created_at, txid
+			LIMIT $%d OFFSET $%d
+		)
+		SELECT COALESCE(jsonb_agg(response ORDER BY created_at, txid), '[]'::jsonb),
+		       (SELECT count(*) FROM filtered)
+		FROM paged`, strings.Join(conditions, " AND "), limitPlaceholder, offsetPlaceholder)
+
+	var encoded []byte
+	var total int
+	if err := r.pool.QueryRow(ctx, query, args...).Scan(&encoded, &total); err != nil {
+		return cob.ListPage{}, fmt.Errorf("query charges: %w", err)
+	}
+	items := make([]json.RawMessage, 0)
+	if err := json.Unmarshal(encoded, &items); err != nil {
+		return cob.ListPage{}, fmt.Errorf("decode charges: %w", err)
+	}
+	return cob.ListPage{Items: items, Total: total}, nil
 }

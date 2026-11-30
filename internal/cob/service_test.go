@@ -3,6 +3,7 @@ package cob
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -60,6 +61,17 @@ func (r *repositoryStub) Revise(_ context.Context, _ string, revise ReviseFunc) 
 	r.stored = append([]byte(nil), revision.Response...)
 	r.revisions[revision.Number] = append([]byte(nil), revision.Response...)
 	return append([]byte(nil), r.stored...), nil
+}
+
+func (r *repositoryStub) List(_ context.Context, _ ListFilter) (ListPage, error) {
+	if r.err != nil {
+		return ListPage{}, r.err
+	}
+	items := make([]json.RawMessage, 0, 1)
+	if r.stored != nil {
+		items = append(items, append(json.RawMessage(nil), r.stored...))
+	}
+	return ListPage{Items: items, Total: len(items)}, nil
 }
 
 func TestServiceCreate(t *testing.T) {
@@ -298,6 +310,64 @@ func TestServiceReviseRemovesActiveCharge(t *testing.T) {
 	_, err = service.Revise(t.Context(), txID, pixspec.CobRevisada{Valor: &pixspec.CobValor{Original: &amount}})
 	if !errors.Is(err, ErrInvalid) {
 		t.Errorf("Revise(%q) after removal error = %v, want ErrInvalid", txID, err)
+	}
+}
+
+func TestServiceList(t *testing.T) {
+	createdAt := time.Date(2026, time.November, 29, 12, 30, 0, 0, time.UTC)
+	repository := &repositoryStub{}
+	service := NewService(repository, func() time.Time { return createdAt })
+	if _, err := service.Create(t.Context(), "TXID1234567890123456789012", validRequest()); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	filter := ListFilter{Start: createdAt.Add(-time.Hour), End: createdAt.Add(time.Hour), PageSize: 100}
+	response, err := service.List(t.Context(), filter)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(response.Cobs) != 1 {
+		t.Errorf("List().Cobs length = %d, want 1", len(response.Cobs))
+	}
+	if response.Parametros.Paginacao.QuantidadeTotalDeItens != 1 || response.Parametros.Paginacao.QuantidadeDePaginas != 1 {
+		t.Errorf("List().Parametros.Paginacao = %+v, want total 1 and pages 1", response.Parametros.Paginacao)
+	}
+}
+
+func TestServiceListRejectsInvalidFilters(t *testing.T) {
+	now := time.Now().UTC()
+	cpf := "12345678901"
+	cnpj := "12345678000195"
+	invalidCPF := "123"
+	status := "INVALIDA"
+	tests := []struct {
+		name   string
+		filter ListFilter
+	}{
+		{name: "period", filter: ListFilter{Start: now, End: now.Add(-time.Second), PageSize: 100}},
+		{name: "documents combined", filter: ListFilter{Start: now, End: now, CPF: &cpf, CNPJ: &cnpj, PageSize: 100}},
+		{name: "cpf", filter: ListFilter{Start: now, End: now, CPF: &invalidCPF, PageSize: 100}},
+		{name: "status", filter: ListFilter{Start: now, End: now, Status: &status, PageSize: 100}},
+		{name: "page", filter: ListFilter{Start: now, End: now, Page: -1, PageSize: 100}},
+		{name: "page size", filter: ListFilter{Start: now, End: now, PageSize: 1001}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := NewService(&repositoryStub{}, time.Now)
+			_, err := service.List(t.Context(), tt.filter)
+			if !errors.Is(err, ErrInvalid) {
+				t.Errorf("List(%+v) error = %v, want ErrInvalid", tt.filter, err)
+			}
+		})
+	}
+}
+
+func TestServiceListMapsRepositoryFailure(t *testing.T) {
+	now := time.Now().UTC()
+	service := NewService(&repositoryStub{err: errors.New("database down")}, time.Now)
+	_, err := service.List(t.Context(), ListFilter{Start: now, End: now, PageSize: 100})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Errorf("List() error = %v, want ErrUnavailable", err)
 	}
 }
 

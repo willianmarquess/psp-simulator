@@ -23,6 +23,8 @@ var (
 	ErrUnavailable      = errors.New("charge repository unavailable")
 	txIDPattern         = regexp.MustCompile(`^[a-zA-Z0-9]{26,35}$`)
 	amountPattern       = regexp.MustCompile(`^\d{1,10}\.\d{2}$`)
+	cpfPattern          = regexp.MustCompile(`^\d{11}$`)
+	cnpjPattern         = regexp.MustCompile(`^[0-9A-Z]{14}$`)
 )
 
 type Record struct {
@@ -41,10 +43,27 @@ type Revision struct {
 
 type ReviseFunc func([]byte) (Revision, error)
 
+type ListFilter struct {
+	Start           time.Time
+	End             time.Time
+	CPF             *string
+	CNPJ            *string
+	LocationPresent *bool
+	Status          *string
+	Page            int32
+	PageSize        int32
+}
+
+type ListPage struct {
+	Items []json.RawMessage
+	Total int
+}
+
 type Repository interface {
 	Put(context.Context, Record) ([]byte, error)
 	Get(context.Context, string, *pixspec.Revisao) ([]byte, error)
 	Revise(context.Context, string, ReviseFunc) ([]byte, error)
+	List(context.Context, ListFilter) (ListPage, error)
 }
 
 type Service struct {
@@ -151,6 +170,71 @@ func (s *Service) Revise(ctx context.Context, txID string, request pixspec.CobRe
 		return pixspec.CobGerada{}, fmt.Errorf("decode revised charge: %w", err)
 	}
 	return response, nil
+}
+
+func (s *Service) List(ctx context.Context, filter ListFilter) (pixspec.CobsConsultadas, error) {
+	if err := validateListFilter(filter); err != nil {
+		return pixspec.CobsConsultadas{}, err
+	}
+	page, err := s.repository.List(ctx, filter)
+	if err != nil {
+		return pixspec.CobsConsultadas{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	pageCount := 1
+	if page.Total > 0 {
+		pageCount = (page.Total + int(filter.PageSize) - 1) / int(filter.PageSize)
+	}
+	payload := struct {
+		Cobs       []json.RawMessage             `json:"cobs"`
+		Parametros pixspec.ParametrosConsultaCob `json:"parametros"`
+	}{
+		Cobs: page.Items,
+		Parametros: pixspec.ParametrosConsultaCob{
+			Cnpj:             filter.CNPJ,
+			Cpf:              filter.CPF,
+			Fim:              filter.End,
+			Inicio:           filter.Start,
+			LocationPresente: filter.LocationPresent,
+			Paginacao: pixspec.Paginacao{
+				ItensPorPagina:         int(filter.PageSize),
+				PaginaAtual:            int(filter.Page),
+				QuantidadeDePaginas:    pageCount,
+				QuantidadeTotalDeItens: page.Total,
+			},
+			Status: filter.Status,
+		},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return pixspec.CobsConsultadas{}, fmt.Errorf("marshal charge list: %w", err)
+	}
+	var response pixspec.CobsConsultadas
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		return pixspec.CobsConsultadas{}, fmt.Errorf("decode charge list: %w", err)
+	}
+	return response, nil
+}
+
+func validateListFilter(filter ListFilter) error {
+	if filter.Start.IsZero() || filter.End.IsZero() || filter.End.Before(filter.Start) {
+		return fmt.Errorf("%w: invalid creation period", ErrInvalid)
+	}
+	if filter.CPF != nil && filter.CNPJ != nil {
+		return fmt.Errorf("%w: cpf and cnpj cannot be combined", ErrInvalid)
+	}
+	if filter.CPF != nil && !cpfPattern.MatchString(*filter.CPF) {
+		return fmt.Errorf("%w: cpf must contain 11 digits", ErrInvalid)
+	}
+	if filter.CNPJ != nil && !cnpjPattern.MatchString(*filter.CNPJ) {
+		return fmt.Errorf("%w: cnpj must contain 14 alphanumeric characters", ErrInvalid)
+	}
+	if filter.Status != nil && !pixspec.CobStatus(*filter.Status).Valid() {
+		return fmt.Errorf("%w: unsupported charge status", ErrInvalid)
+	}
+	if filter.Page < 0 || filter.PageSize < 1 || filter.PageSize > 1000 {
+		return fmt.Errorf("%w: invalid pagination", ErrInvalid)
+	}
+	return nil
 }
 
 func validateRevision(request pixspec.CobRevisada) error {

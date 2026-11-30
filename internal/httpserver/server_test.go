@@ -83,6 +83,37 @@ func (s *cobCreatorStub) Revise(_ context.Context, txID string, request pixspec.
 	return response, nil
 }
 
+func (s *cobCreatorStub) List(_ context.Context, filter cob.ListFilter) (pixspec.CobsConsultadas, error) {
+	if s.err != nil {
+		return pixspec.CobsConsultadas{}, s.err
+	}
+	payload := struct {
+		Cobs       []any                         `json:"cobs"`
+		Parametros pixspec.ParametrosConsultaCob `json:"parametros"`
+	}{
+		Cobs: make([]any, 0),
+		Parametros: pixspec.ParametrosConsultaCob{
+			Inicio: filter.Start,
+			Fim:    filter.End,
+			Paginacao: pixspec.Paginacao{
+				PaginaAtual:            int(filter.Page),
+				ItensPorPagina:         int(filter.PageSize),
+				QuantidadeDePaginas:    1,
+				QuantidadeTotalDeItens: 0,
+			},
+		},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return pixspec.CobsConsultadas{}, err
+	}
+	var response pixspec.CobsConsultadas
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		return pixspec.CobsConsultadas{}, err
+	}
+	return response, nil
+}
+
 func TestOperationalEndpoints(t *testing.T) {
 	ready := true
 	creator := &cobCreatorStub{}
@@ -103,6 +134,7 @@ func TestOperationalEndpoints(t *testing.T) {
 		CobGenerator: creator,
 		CobReader:    creator,
 		CobReviser:   creator,
+		CobLister:    creator,
 		CobValidator: cobValidatorStub{},
 	})
 
@@ -326,6 +358,39 @@ func TestOperationalEndpoints(t *testing.T) {
 		}
 		if response.StatusCode != 404 || !strings.Contains(string(body), "CobNaoEncontrado") {
 			t.Errorf("PATCH /cob missing response = (%d, %q), want 404 problem", response.StatusCode, body)
+		}
+	})
+
+	t.Run("list cobs", func(t *testing.T) {
+		creator.err = nil
+		request := httptest.NewRequest("GET", "/cob?inicio=2026-11-29T00:00:00Z&fim=2026-11-30T00:00:00Z", nil)
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		var listed pixspec.CobsConsultadas
+		if err := json.NewDecoder(response.Body).Decode(&listed); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		if response.StatusCode != 200 || listed.Parametros.Paginacao.ItensPorPagina != 100 {
+			t.Errorf("GET /cob response = (%d, %+v), want (200, page size 100)", response.StatusCode, listed.Parametros.Paginacao)
+		}
+	})
+
+	t.Run("list cobs without period", func(t *testing.T) {
+		request := httptest.NewRequest("GET", "/cob", nil)
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 400 || !strings.Contains(string(body), "CobConsultaInvalida") {
+			t.Errorf("GET /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
 		}
 	})
 }
