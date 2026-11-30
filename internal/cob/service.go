@@ -1,6 +1,7 @@
 package cob
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -29,9 +30,19 @@ type Record struct {
 	CreatedAt   time.Time
 }
 
+type Revision struct {
+	Number       pixspec.Revisao
+	Response     []byte
+	RevisedAt    time.Time
+	StoreHistory bool
+}
+
+type ReviseFunc func([]byte) (Revision, error)
+
 type Repository interface {
 	Put(context.Context, Record) ([]byte, error)
-	Get(context.Context, string) ([]byte, error)
+	Get(context.Context, string, *pixspec.Revisao) ([]byte, error)
+	Revise(context.Context, string, ReviseFunc) ([]byte, error)
 }
 
 type Service struct {
@@ -82,13 +93,9 @@ func (s *Service) Get(ctx context.Context, txID string, revision *pixspec.Revisa
 	if !txIDPattern.MatchString(txID) {
 		return pixspec.CobCompleta{}, ErrNotFound
 	}
-	if revision != nil && *revision != 0 {
-		return pixspec.CobCompleta{}, ErrRevisionNotFound
-	}
-
-	stored, err := s.repository.Get(ctx, txID)
+	stored, err := s.repository.Get(ctx, txID, revision)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrRevisionNotFound) {
 			return pixspec.CobCompleta{}, err
 		}
 		return pixspec.CobCompleta{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -99,6 +106,142 @@ func (s *Service) Get(ctx context.Context, txID string, revision *pixspec.Revisa
 		return pixspec.CobCompleta{}, fmt.Errorf("decode stored charge: %w", err)
 	}
 	return response, nil
+}
+
+func (s *Service) Revise(ctx context.Context, txID string, request pixspec.CobRevisada) (pixspec.CobGerada, error) {
+	if !txIDPattern.MatchString(txID) {
+		return pixspec.CobGerada{}, ErrNotFound
+	}
+	if err := validateRevision(request); err != nil {
+		return pixspec.CobGerada{}, err
+	}
+	requestJSON, err := json.Marshal(request)
+	if err != nil {
+		return pixspec.CobGerada{}, fmt.Errorf("marshal charge revision: %w", err)
+	}
+
+	stored, err := s.repository.Revise(ctx, txID, func(current []byte) (Revision, error) {
+		return buildRevision(current, requestJSON, s.now().UTC())
+	})
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
+			return pixspec.CobGerada{}, err
+		}
+		return pixspec.CobGerada{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+
+	var response pixspec.CobGerada
+	if err := json.Unmarshal(stored, &response); err != nil {
+		return pixspec.CobGerada{}, fmt.Errorf("decode revised charge: %w", err)
+	}
+	return response, nil
+}
+
+func validateRevision(request pixspec.CobRevisada) error {
+	if request.Calendario == nil && request.Chave == nil && request.Devedor == nil && request.InfoAdicionais == nil && request.Loc == nil && request.SolicitacaoPagador == nil && request.Status == nil && request.Valor == nil {
+		return fmt.Errorf("%w: revision must change at least one field", ErrInvalid)
+	}
+	if request.Status != nil {
+		if *request.Status != pixspec.CobRevisadaStatusREMOVIDAPELOUSUARIORECEBEDOR {
+			return fmt.Errorf("%w: unsupported charge status", ErrInvalid)
+		}
+		if request.Calendario != nil || request.Chave != nil || request.Devedor != nil || request.InfoAdicionais != nil || request.Loc != nil || request.SolicitacaoPagador != nil || request.Valor != nil {
+			return fmt.Errorf("%w: removal cannot include other changes", ErrInvalid)
+		}
+	}
+	if request.Calendario != nil && request.Calendario.Expiracao != nil && *request.Calendario.Expiracao <= 0 {
+		return fmt.Errorf("%w: calendario.expiracao must be greater than zero", ErrInvalid)
+	}
+	if request.Chave != nil && (*request.Chave == "" || len(*request.Chave) > 77) {
+		return fmt.Errorf("%w: chave must contain 1 to 77 characters", ErrInvalid)
+	}
+	if request.Valor != nil {
+		if request.Valor.Original != nil && !amountPattern.MatchString(*request.Valor.Original) {
+			return fmt.Errorf("%w: valor.original must contain up to 10 digits and 2 decimal places", ErrInvalid)
+		}
+		if request.Valor.ModalidadeAlteracao != nil {
+			mode := *request.Valor.ModalidadeAlteracao
+			if mode < 0 || mode > 1 {
+				return fmt.Errorf("%w: valor.modalidadeAlteracao must be 0 or 1", ErrInvalid)
+			}
+		}
+	}
+	return nil
+}
+
+func buildRevision(currentJSON, requestJSON []byte, revisedAt time.Time) (Revision, error) {
+	var current map[string]any
+	if err := json.Unmarshal(currentJSON, &current); err != nil {
+		return Revision{}, fmt.Errorf("decode current charge: %w", err)
+	}
+	if current["status"] != string(pixspec.CobStatusATIVA) {
+		return Revision{}, fmt.Errorf("%w: only active charges can be revised", ErrInvalid)
+	}
+	var patch map[string]any
+	if err := json.Unmarshal(requestJSON, &patch); err != nil {
+		return Revision{}, fmt.Errorf("decode charge revision: %w", err)
+	}
+
+	before, err := json.Marshal(withoutLocation(current))
+	if err != nil {
+		return Revision{}, fmt.Errorf("marshal current charge comparison: %w", err)
+	}
+	mergeMaps(current, patch)
+	if location, ok := current["loc"].(map[string]any); ok {
+		location["tipoCob"] = string(pixspec.CobGeradaLocTipoCobCob)
+		if _, exists := location["criacao"]; !exists {
+			location["criacao"] = revisedAt.Format(time.RFC3339Nano)
+		}
+	}
+	after, err := json.Marshal(withoutLocation(current))
+	if err != nil {
+		return Revision{}, fmt.Errorf("marshal revised charge comparison: %w", err)
+	}
+	number, err := revisionNumber(current["revisao"])
+	if err != nil {
+		return Revision{}, err
+	}
+	storeHistory := !bytes.Equal(before, after)
+	if storeHistory {
+		number++
+		current["revisao"] = number
+	}
+
+	response, err := json.Marshal(current)
+	if err != nil {
+		return Revision{}, fmt.Errorf("marshal revised charge: %w", err)
+	}
+	return Revision{Number: number, Response: response, RevisedAt: revisedAt, StoreHistory: storeHistory}, nil
+}
+
+func mergeMaps(target, patch map[string]any) {
+	for key, value := range patch {
+		patchMap, patchIsMap := value.(map[string]any)
+		targetMap, targetIsMap := target[key].(map[string]any)
+		if patchIsMap && targetIsMap {
+			mergeMaps(targetMap, patchMap)
+			continue
+		}
+		target[key] = value
+	}
+}
+
+func withoutLocation(source map[string]any) map[string]any {
+	copy := make(map[string]any, len(source))
+	for key, value := range source {
+		if key != "loc" && key != "location" {
+			copy[key] = value
+		}
+	}
+	return copy
+}
+
+func revisionNumber(value any) (pixspec.Revisao, error) {
+	number, ok := value.(float64)
+	if !ok || number < 0 || number > float64(^uint32(0)>>1) {
+		return 0, fmt.Errorf("decode charge revision number")
+	}
+	return pixspec.Revisao(number), nil
 }
 
 func normalizeAndValidate(txID string, request *pixspec.CobSolicitada) error {

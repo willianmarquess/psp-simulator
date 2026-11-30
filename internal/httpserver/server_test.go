@@ -29,6 +29,14 @@ func (cobValidatorStub) ValidateCobCreate(body []byte) (pixspec.CobSolicitada, e
 	return request, nil
 }
 
+func (cobValidatorStub) ValidateCobRevise(body []byte) (pixspec.CobRevisada, error) {
+	var request pixspec.CobRevisada
+	if err := json.Unmarshal(body, &request); err != nil {
+		return pixspec.CobRevisada{}, err
+	}
+	return request, nil
+}
+
 func (s *cobCreatorStub) Create(_ context.Context, txID string, request pixspec.CobSolicitada) (pixspec.CobGerada, error) {
 	if s.err != nil {
 		return pixspec.CobGerada{}, s.err
@@ -54,6 +62,19 @@ func (s *cobCreatorStub) Get(_ context.Context, txID string, revision *pixspec.R
 	return response, nil
 }
 
+func (s *cobCreatorStub) Revise(_ context.Context, txID string, request pixspec.CobRevisada) (pixspec.CobGerada, error) {
+	if s.err != nil {
+		return pixspec.CobGerada{}, s.err
+	}
+	response := pixspec.CobGerada{Txid: txID, Status: pixspec.CobStatusATIVA}
+	revision := pixspec.Revisao(1)
+	response.Revisao = &revision
+	if request.Valor != nil && request.Valor.Original != nil {
+		response.Valor.Original = *request.Valor.Original
+	}
+	return response, nil
+}
+
 func TestOperationalEndpoints(t *testing.T) {
 	ready := true
 	creator := &cobCreatorStub{}
@@ -72,6 +93,7 @@ func TestOperationalEndpoints(t *testing.T) {
 		},
 		CobCreator:   creator,
 		CobReader:    creator,
+		CobReviser:   creator,
 		CobValidator: cobValidatorStub{},
 	})
 
@@ -195,6 +217,57 @@ func TestOperationalEndpoints(t *testing.T) {
 		}
 		if response.StatusCode != 404 || !strings.Contains(string(body), "CobNaoEncontrado") {
 			t.Errorf("GET /cob missing response = (%d, %q), want 404 problem", response.StatusCode, body)
+		}
+	})
+
+	t.Run("revise cob", func(t *testing.T) {
+		creator.err = nil
+		request := httptest.NewRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":{"original":"20.00"}}`))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		var revised pixspec.CobGerada
+		if err := json.NewDecoder(response.Body).Decode(&revised); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		if response.StatusCode != 200 || revised.Revisao == nil || *revised.Revisao != 1 {
+			t.Errorf("PATCH /cob response = (%d, %v), want (200, 1)", response.StatusCode, revised.Revisao)
+		}
+	})
+
+	t.Run("invalid cob revision body", func(t *testing.T) {
+		request := httptest.NewRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":`))
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 400 || !strings.Contains(string(body), "CobOperacaoInvalida") {
+			t.Errorf("PATCH /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
+		}
+	})
+
+	t.Run("revise missing cob", func(t *testing.T) {
+		creator.err = cob.ErrNotFound
+		request := httptest.NewRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":{"original":"20.00"}}`))
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 404 || !strings.Contains(string(body), "CobNaoEncontrado") {
+			t.Errorf("PATCH /cob missing response = (%d, %q), want 404 problem", response.StatusCode, body)
 		}
 	})
 }

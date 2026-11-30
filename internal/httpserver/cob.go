@@ -19,13 +19,44 @@ type CobReader interface {
 	Get(context.Context, string, *pixspec.Revisao) (pixspec.CobCompleta, error)
 }
 
-type CobRequestValidator interface {
-	ValidateCobCreate([]byte) (pixspec.CobSolicitada, error)
+type CobReviser interface {
+	Revise(context.Context, string, pixspec.CobRevisada) (pixspec.CobGerada, error)
 }
 
-func registerCobRoutes(app *fiber.App, creator CobCreator, reader CobReader, validator CobRequestValidator) {
+type CobRequestValidator interface {
+	ValidateCobCreate([]byte) (pixspec.CobSolicitada, error)
+	ValidateCobRevise([]byte) (pixspec.CobRevisada, error)
+}
+
+func registerCobRoutes(app *fiber.App, creator CobCreator, reader CobReader, reviser CobReviser, validator CobRequestValidator) {
 	app.Put("/cob/:txid", createCob(creator, validator))
 	app.Get("/cob/:txid", getCob(reader))
+	app.Patch("/cob/:txid", reviseCob(reviser, validator))
+}
+
+func reviseCob(reviser CobReviser, validator CobRequestValidator) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		request, err := validator.ValidateCobRevise(c.Body())
+		if err != nil {
+			return newAPIError(fiber.StatusBadRequest, "CobOperacaoInvalida", "Operação Inválida", "O corpo da revisão não respeita o contrato da API Pix")
+		}
+
+		response, err := reviser.Revise(c.Context(), c.Params("txid"), request)
+		if err != nil {
+			switch {
+			case errors.Is(err, cob.ErrInvalid):
+				return newAPIError(fiber.StatusBadRequest, "CobOperacaoInvalida", "Operação Inválida", "A revisão não respeita as regras da cobrança")
+			case errors.Is(err, cob.ErrNotFound):
+				return newAPIError(fiber.StatusNotFound, "CobNaoEncontrado", "Cobrança Não Encontrada", "Cobrança não encontrada para o txid informado")
+			case errors.Is(err, cob.ErrUnavailable):
+				return newAPIError(fiber.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço Indisponível", "O serviço não está disponível no momento")
+			default:
+				return err
+			}
+		}
+
+		return c.JSON(response)
+	}
 }
 
 func createCob(creator CobCreator, validator CobRequestValidator) fiber.Handler {

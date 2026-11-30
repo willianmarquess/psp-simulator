@@ -11,9 +11,10 @@ import (
 )
 
 type repositoryStub struct {
-	record Record
-	stored []byte
-	err    error
+	record    Record
+	stored    []byte
+	revisions map[pixspec.Revisao][]byte
+	err       error
 }
 
 func (r *repositoryStub) Put(_ context.Context, record Record) ([]byte, error) {
@@ -22,16 +23,40 @@ func (r *repositoryStub) Put(_ context.Context, record Record) ([]byte, error) {
 		return nil, r.err
 	}
 	r.stored = append([]byte(nil), record.Response...)
+	r.revisions = map[pixspec.Revisao][]byte{0: append([]byte(nil), record.Response...)}
 	return append([]byte(nil), r.stored...), nil
 }
 
-func (r *repositoryStub) Get(_ context.Context, _ string) ([]byte, error) {
+func (r *repositoryStub) Get(_ context.Context, _ string, revision *pixspec.Revisao) ([]byte, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
 	if r.stored == nil {
 		return nil, ErrNotFound
 	}
+	if revision != nil {
+		stored, ok := r.revisions[*revision]
+		if !ok {
+			return nil, ErrRevisionNotFound
+		}
+		return append([]byte(nil), stored...), nil
+	}
+	return append([]byte(nil), r.stored...), nil
+}
+
+func (r *repositoryStub) Revise(_ context.Context, _ string, revise ReviseFunc) ([]byte, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	if r.stored == nil {
+		return nil, ErrNotFound
+	}
+	revision, err := revise(r.stored)
+	if err != nil {
+		return nil, err
+	}
+	r.stored = append([]byte(nil), revision.Response...)
+	r.revisions[revision.Number] = append([]byte(nil), revision.Response...)
 	return append([]byte(nil), r.stored...), nil
 }
 
@@ -120,9 +145,14 @@ func TestServiceGet(t *testing.T) {
 }
 
 func TestServiceGetRejectsUnknownRevision(t *testing.T) {
-	service := NewService(&repositoryStub{}, time.Now)
+	repository := &repositoryStub{}
+	service := NewService(repository, time.Now)
+	txID := "TXID1234567890123456789012"
+	if _, err := service.Create(t.Context(), txID, validRequest()); err != nil {
+		t.Fatalf("Create(%q) error = %v", txID, err)
+	}
 	revision := int32(1)
-	_, err := service.Get(t.Context(), "TXID1234567890123456789012", &revision)
+	_, err := service.Get(t.Context(), txID, &revision)
 	if !errors.Is(err, ErrRevisionNotFound) {
 		t.Errorf("Get() error = %v, want ErrRevisionNotFound", err)
 	}
@@ -146,6 +176,99 @@ func TestServiceGetMapsRepositoryErrors(t *testing.T) {
 				t.Errorf("Get() error = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestServiceRevise(t *testing.T) {
+	createdAt := time.Date(2026, time.November, 29, 12, 30, 0, 0, time.UTC)
+	revisedAt := createdAt.Add(time.Hour)
+	repository := &repositoryStub{}
+	now := createdAt
+	service := NewService(repository, func() time.Time { return now })
+	txID := "TXID1234567890123456789012"
+	if _, err := service.Create(t.Context(), txID, validRequest()); err != nil {
+		t.Fatalf("Create(%q) error = %v", txID, err)
+	}
+
+	now = revisedAt
+	amount := "20.00"
+	response, err := service.Revise(t.Context(), txID, pixspec.CobRevisada{Valor: &pixspec.CobValor{Original: &amount}})
+	if err != nil {
+		t.Fatalf("Revise(%q) error = %v", txID, err)
+	}
+	if response.Valor.Original != amount {
+		t.Errorf("Revise(%q).Valor.Original = %q, want %q", txID, response.Valor.Original, amount)
+	}
+	if response.Revisao == nil || *response.Revisao != 1 {
+		t.Errorf("Revise(%q).Revisao = %v, want 1", txID, response.Revisao)
+	}
+
+	revision := pixspec.Revisao(0)
+	original, err := service.Get(t.Context(), txID, &revision)
+	if err != nil {
+		t.Fatalf("Get(%q, 0) error = %v", txID, err)
+	}
+	if original.Valor == nil || original.Valor.Original != "10.00" {
+		t.Errorf("Get(%q, 0).Valor.Original = %v, want %q", txID, original.Valor, "10.00")
+	}
+}
+
+func TestServiceReviseLocationDoesNotIncrementRevision(t *testing.T) {
+	repository := &repositoryStub{}
+	service := NewService(repository, time.Now)
+	txID := "TXID1234567890123456789012"
+	if _, err := service.Create(t.Context(), txID, validRequest()); err != nil {
+		t.Fatalf("Create(%q) error = %v", txID, err)
+	}
+
+	locationID := int64(42)
+	response, err := service.Revise(t.Context(), txID, pixspec.CobRevisada{Loc: &pixspec.PayloadLocationCob{Id: &locationID}})
+	if err != nil {
+		t.Fatalf("Revise(%q) error = %v", txID, err)
+	}
+	if response.Revisao == nil || *response.Revisao != 0 {
+		t.Errorf("Revise(%q).Revisao = %v, want 0", txID, response.Revisao)
+	}
+	revision := pixspec.Revisao(0)
+	stored, err := service.Get(t.Context(), txID, &revision)
+	if err != nil {
+		t.Fatalf("Get(%q, 0) error = %v", txID, err)
+	}
+	if stored.Loc == nil || stored.Loc.Id == nil || *stored.Loc.Id != locationID {
+		t.Errorf("Get(%q, 0).Loc.Id = %v, want %d", txID, stored.Loc, locationID)
+	}
+}
+
+func TestServiceReviseRejectsRemovalWithOtherChanges(t *testing.T) {
+	status := pixspec.CobRevisadaStatusREMOVIDAPELOUSUARIORECEBEDOR
+	amount := "20.00"
+	request := pixspec.CobRevisada{Status: &status, Valor: &pixspec.CobValor{Original: &amount}}
+	service := NewService(&repositoryStub{}, time.Now)
+	_, err := service.Revise(t.Context(), "TXID1234567890123456789012", request)
+	if !errors.Is(err, ErrInvalid) {
+		t.Errorf("Revise() error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestServiceReviseRemovesActiveCharge(t *testing.T) {
+	repository := &repositoryStub{}
+	service := NewService(repository, time.Now)
+	txID := "TXID1234567890123456789012"
+	if _, err := service.Create(t.Context(), txID, validRequest()); err != nil {
+		t.Fatalf("Create(%q) error = %v", txID, err)
+	}
+	status := pixspec.CobRevisadaStatusREMOVIDAPELOUSUARIORECEBEDOR
+	response, err := service.Revise(t.Context(), txID, pixspec.CobRevisada{Status: &status})
+	if err != nil {
+		t.Fatalf("Revise(%q) error = %v", txID, err)
+	}
+	if response.Status != pixspec.CobStatusREMOVIDAPELOUSUARIORECEBEDOR {
+		t.Errorf("Revise(%q).Status = %q, want %q", txID, response.Status, pixspec.CobStatusREMOVIDAPELOUSUARIORECEBEDOR)
+	}
+	amount := "20.00"
+	_, err = service.Revise(t.Context(), txID, pixspec.CobRevisada{Valor: &pixspec.CobValor{Original: &amount}})
+	if !errors.Is(err, ErrInvalid) {
+		t.Errorf("Revise(%q) after removal error = %v, want ErrInvalid", txID, err)
 	}
 }
 

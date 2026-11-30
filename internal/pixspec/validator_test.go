@@ -42,3 +42,34 @@ func TestNewValidatorRejectsInvalidDocument(t *testing.T) {
 		t.Errorf("NewValidator() error = %v, want OpenAPI validation error", err)
 	}
 }
+
+func TestValidatorValidateCobRevise(t *testing.T) {
+	spec, err := os.ReadFile("../../api/openapi/bacen/pix-2.10.0.yaml")
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	validator, err := NewValidator(spec)
+	if err != nil {
+		t.Fatalf("NewValidator() error = %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "amount", body: `{"valor":{"original":"20.00"}}`},
+		{name: "removal", body: `{"status":"REMOVIDA_PELO_USUARIO_RECEBEDOR"}`},
+		{name: "invalid amount", body: `{"valor":{"original":"20"}}`, wantErr: true},
+		{name: "invalid status", body: `{"status":"ATIVA"}`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := validator.ValidateCobRevise([]byte(tt.body))
+			if gotErr := err != nil; gotErr != tt.wantErr {
+				t.Errorf("ValidateCobRevise(%q) error = %v, want error presence = %t", tt.body, err, tt.wantErr)
+			}
+		})
+	}
+}

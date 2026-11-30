@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/willianmarquess/psp-simulator/internal/cob"
+	"github.com/willianmarquess/psp-simulator/internal/pixspec"
 )
 
 type cobRepository struct {
@@ -55,19 +56,80 @@ func (r *cobRepository) Put(ctx context.Context, record cob.Record) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("insert charge: %w", err)
 	}
+	_, err = tx.Exec(ctx, "INSERT INTO cob_revision (txid, revision, response, revised_at) VALUES ($1, 0, $2, $3)", record.TxID, record.Response, record.CreatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("insert initial charge revision: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit charge creation: %w", err)
 	}
 	return append([]byte(nil), record.Response...), nil
 }
 
-func (r *cobRepository) Get(ctx context.Context, txID string) ([]byte, error) {
+func (r *cobRepository) Get(ctx context.Context, txID string, revision *pixspec.Revisao) ([]byte, error) {
 	var response []byte
-	if err := r.pool.QueryRow(ctx, "SELECT response FROM cob WHERE txid = $1", txID).Scan(&response); err != nil {
+	if revision == nil {
+		if err := r.pool.QueryRow(ctx, "SELECT response FROM cob WHERE txid = $1", txID).Scan(&response); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, cob.ErrNotFound
+			}
+			return nil, fmt.Errorf("query charge: %w", err)
+		}
+		return response, nil
+	}
+
+	if err := r.pool.QueryRow(ctx, "SELECT response FROM cob_revision WHERE txid = $1 AND revision = $2", txID, *revision).Scan(&response); err == nil {
+		return response, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("query charge revision: %w", err)
+	}
+	var exists bool
+	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM cob WHERE txid = $1)", txID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("check charge existence: %w", err)
+	}
+	if !exists {
+		return nil, cob.ErrNotFound
+	}
+	return nil, cob.ErrRevisionNotFound
+}
+
+func (r *cobRepository) Revise(ctx context.Context, txID string, revise cob.ReviseFunc) ([]byte, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin charge revision transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.Background())
+	}()
+
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", txID); err != nil {
+		return nil, fmt.Errorf("lock charge revision: %w", err)
+	}
+	var current []byte
+	if err := tx.QueryRow(ctx, "SELECT response FROM cob WHERE txid = $1", txID).Scan(&current); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, cob.ErrNotFound
 		}
-		return nil, fmt.Errorf("query charge: %w", err)
+		return nil, fmt.Errorf("query charge for revision: %w", err)
 	}
-	return response, nil
+	revision, err := revise(current)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE cob SET response = $2 WHERE txid = $1", txID, revision.Response); err != nil {
+		return nil, fmt.Errorf("update charge: %w", err)
+	}
+	if revision.StoreHistory {
+		if _, err := tx.Exec(ctx, "INSERT INTO cob_revision (txid, revision, response, revised_at) VALUES ($1, $2, $3, $4)", txID, revision.Number, revision.Response, revision.RevisedAt); err != nil {
+			return nil, fmt.Errorf("insert charge revision: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, "UPDATE cob_revision SET response = $3, revised_at = $4 WHERE txid = $1 AND revision = $2", txID, revision.Number, revision.Response, revision.RevisedAt); err != nil {
+			return nil, fmt.Errorf("update charge revision: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit charge revision: %w", err)
+	}
+	return append([]byte(nil), revision.Response...), nil
 }

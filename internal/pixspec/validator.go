@@ -10,6 +10,7 @@ import (
 
 type Validator struct {
 	cobCreate *openapi3.Schema
+	cobRevise *openapi3.Schema
 }
 
 func NewValidator(spec []byte) (*Validator, error) {
@@ -21,15 +22,41 @@ func NewValidator(spec []byte) (*Validator, error) {
 	if path == nil || path.Put == nil || path.Put.RequestBody == nil || path.Put.RequestBody.Value == nil {
 		return nil, fmt.Errorf("load Cob creation schema: request body not found")
 	}
-	media := path.Put.RequestBody.Value.Content.Get("application/json")
-	if media == nil || media.Schema == nil || media.Schema.Value == nil {
+	createMedia := path.Put.RequestBody.Value.Content.Get("application/json")
+	if createMedia == nil || createMedia.Schema == nil || createMedia.Schema.Value == nil {
 		return nil, fmt.Errorf("load Cob creation schema: application/json schema not found")
 	}
-	if err := media.Schema.Value.Validate(context.Background(), openapi3.DisableSchemaDefaultsValidation(), openapi3.DisableExamplesValidation()); err != nil {
+	if err := createMedia.Schema.Value.Validate(context.Background(), openapi3.DisableSchemaDefaultsValidation(), openapi3.DisableExamplesValidation()); err != nil {
 		return nil, fmt.Errorf("validate Cob creation schema: %w", err)
 	}
+	if path.Patch == nil || path.Patch.RequestBody == nil || path.Patch.RequestBody.Value == nil {
+		return nil, fmt.Errorf("load Cob revision schema: request body not found")
+	}
+	reviseMedia := path.Patch.RequestBody.Value.Content.Get("application/json")
+	if reviseMedia == nil || reviseMedia.Schema == nil || reviseMedia.Schema.Value == nil {
+		return nil, fmt.Errorf("load Cob revision schema: application/json schema not found")
+	}
+	if err := reviseMedia.Schema.Value.Validate(context.Background(), openapi3.DisableSchemaDefaultsValidation(), openapi3.DisableExamplesValidation()); err != nil {
+		return nil, fmt.Errorf("validate Cob revision schema: %w", err)
+	}
 
-	return &Validator{cobCreate: media.Schema.Value}, nil
+	return &Validator{cobCreate: createMedia.Schema.Value, cobRevise: reviseMedia.Schema.Value}, nil
+}
+
+func (v *Validator) ValidateCobRevise(body []byte) (CobRevisada, error) {
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		return CobRevisada{}, fmt.Errorf("decode Cob revision body: %w", err)
+	}
+	if err := v.cobRevise.VisitJSON(value); err != nil {
+		return CobRevisada{}, fmt.Errorf("validate Cob revision body: %w", err)
+	}
+
+	var request CobRevisada
+	if err := json.Unmarshal(body, &request); err != nil {
+		return CobRevisada{}, fmt.Errorf("bind Cob revision body: %w", err)
+	}
+	return request, nil
 }
 
 func (v *Validator) ValidateCobCreate(body []byte) (CobSolicitada, error) {
