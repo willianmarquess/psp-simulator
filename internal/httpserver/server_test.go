@@ -29,6 +29,10 @@ func (cobValidatorStub) ValidateCobCreate(body []byte) (pixspec.CobSolicitada, e
 	return request, nil
 }
 
+func (cobValidatorStub) ValidateCobGenerate(body []byte) (pixspec.CobSolicitada, error) {
+	return cobValidatorStub{}.ValidateCobCreate(body)
+}
+
 func (cobValidatorStub) ValidateCobRevise(body []byte) (pixspec.CobRevisada, error) {
 	var request pixspec.CobRevisada
 	if err := json.Unmarshal(body, &request); err != nil {
@@ -46,6 +50,10 @@ func (s *cobCreatorStub) Create(_ context.Context, txID string, request pixspec.
 	response.Calendario.Expiracao = 86400
 	response.Valor.Original = request.Valor.Original
 	return response, nil
+}
+
+func (s *cobCreatorStub) CreateGenerated(ctx context.Context, request pixspec.CobSolicitada) (pixspec.CobGerada, error) {
+	return s.Create(ctx, "GENERATEDTXID12345678901234567", request)
 }
 
 func (s *cobCreatorStub) Get(_ context.Context, txID string, revision *pixspec.Revisao) (pixspec.CobCompleta, error) {
@@ -92,6 +100,7 @@ func TestOperationalEndpoints(t *testing.T) {
 			return errors.New("database unavailable")
 		},
 		CobCreator:   creator,
+		CobGenerator: creator,
 		CobReader:    creator,
 		CobReviser:   creator,
 		CobValidator: cobValidatorStub{},
@@ -150,6 +159,55 @@ func TestOperationalEndpoints(t *testing.T) {
 		}
 		if response.StatusCode != 201 || generated.Txid != "TXID1234567890123456789012" {
 			t.Errorf("PUT /cob response = (%d, %q), want (201, %q)", response.StatusCode, generated.Txid, "TXID1234567890123456789012")
+		}
+	})
+
+	t.Run("create cob with generated txid", func(t *testing.T) {
+		body := `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`
+		request := httptest.NewRequest("POST", "/cob", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		var generated pixspec.CobGerada
+		if err := json.NewDecoder(response.Body).Decode(&generated); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		if response.StatusCode != 201 || generated.Txid != "GENERATEDTXID12345678901234567" {
+			t.Errorf("POST /cob response = (%d, %q), want (201, %q)", response.StatusCode, generated.Txid, "GENERATEDTXID12345678901234567")
+		}
+	})
+
+	t.Run("invalid generated cob", func(t *testing.T) {
+		request := httptest.NewRequest("POST", "/cob", strings.NewReader(`{"valor":`))
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		if response.StatusCode != 400 || !strings.Contains(string(body), "RequisicaoInvalida") {
+			t.Errorf("POST /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
+		}
+	})
+
+	t.Run("generated cob unavailable", func(t *testing.T) {
+		creator.err = cob.ErrUnavailable
+		t.Cleanup(func() { creator.err = nil })
+		body := `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`
+		request := httptest.NewRequest("POST", "/cob", strings.NewReader(body))
+		response, err := server.app.Test(request)
+		if err != nil {
+			t.Fatalf("Test() error = %v", err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != 503 {
+			t.Errorf("POST /cob unavailable status = %d, want 503", response.StatusCode)
 		}
 	})
 

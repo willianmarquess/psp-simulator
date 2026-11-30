@@ -3,7 +3,9 @@ package cob
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,6 +89,20 @@ func (s *Service) Create(ctx context.Context, txID string, request pixspec.CobSo
 		return pixspec.CobGerada{}, fmt.Errorf("decode stored charge: %w", err)
 	}
 	return response, nil
+}
+
+func (s *Service) CreateGenerated(ctx context.Context, request pixspec.CobSolicitada) (pixspec.CobGerada, error) {
+	for range 3 {
+		txID, err := generateTxID()
+		if err != nil {
+			return pixspec.CobGerada{}, fmt.Errorf("%w: generate txid: %v", ErrUnavailable, err)
+		}
+		response, err := s.Create(ctx, txID, request)
+		if !errors.Is(err, ErrConflict) {
+			return response, err
+		}
+	}
+	return pixspec.CobGerada{}, fmt.Errorf("%w: generated txid collisions", ErrUnavailable)
 }
 
 func (s *Service) Get(ctx context.Context, txID string, revision *pixspec.Revisao) (pixspec.CobCompleta, error) {
@@ -242,6 +258,14 @@ func revisionNumber(value any) (pixspec.Revisao, error) {
 		return 0, fmt.Errorf("decode charge revision number")
 	}
 	return pixspec.Revisao(number), nil
+}
+
+func generateTxID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(value[:]), nil
 }
 
 func normalizeAndValidate(txID string, request *pixspec.CobSolicitada) error {

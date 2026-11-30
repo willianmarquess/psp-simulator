@@ -9,8 +9,9 @@ import (
 )
 
 type Validator struct {
-	cobCreate *openapi3.Schema
-	cobRevise *openapi3.Schema
+	cobCreate   *openapi3.Schema
+	cobGenerate *openapi3.Schema
+	cobRevise   *openapi3.Schema
 }
 
 func NewValidator(spec []byte) (*Validator, error) {
@@ -39,8 +40,35 @@ func NewValidator(spec []byte) (*Validator, error) {
 	if err := reviseMedia.Schema.Value.Validate(context.Background(), openapi3.DisableSchemaDefaultsValidation(), openapi3.DisableExamplesValidation()); err != nil {
 		return nil, fmt.Errorf("validate Cob revision schema: %w", err)
 	}
+	collectionPath := document.Paths.Find("/cob")
+	if collectionPath == nil || collectionPath.Post == nil || collectionPath.Post.RequestBody == nil || collectionPath.Post.RequestBody.Value == nil {
+		return nil, fmt.Errorf("load generated Cob creation schema: request body not found")
+	}
+	generateMedia := collectionPath.Post.RequestBody.Value.Content.Get("application/json")
+	if generateMedia == nil || generateMedia.Schema == nil || generateMedia.Schema.Value == nil {
+		return nil, fmt.Errorf("load generated Cob creation schema: application/json schema not found")
+	}
+	if err := generateMedia.Schema.Value.Validate(context.Background(), openapi3.DisableSchemaDefaultsValidation(), openapi3.DisableExamplesValidation()); err != nil {
+		return nil, fmt.Errorf("validate generated Cob creation schema: %w", err)
+	}
 
-	return &Validator{cobCreate: createMedia.Schema.Value, cobRevise: reviseMedia.Schema.Value}, nil
+	return &Validator{cobCreate: createMedia.Schema.Value, cobGenerate: generateMedia.Schema.Value, cobRevise: reviseMedia.Schema.Value}, nil
+}
+
+func (v *Validator) ValidateCobGenerate(body []byte) (CobSolicitada, error) {
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		return CobSolicitada{}, fmt.Errorf("decode generated Cob creation body: %w", err)
+	}
+	if err := v.cobGenerate.VisitJSON(value); err != nil {
+		return CobSolicitada{}, fmt.Errorf("validate generated Cob creation body: %w", err)
+	}
+
+	var request CobSolicitada
+	if err := json.Unmarshal(body, &request); err != nil {
+		return CobSolicitada{}, fmt.Errorf("bind generated Cob creation body: %w", err)
+	}
+	return request, nil
 }
 
 func (v *Validator) ValidateCobRevise(body []byte) (CobRevisada, error) {

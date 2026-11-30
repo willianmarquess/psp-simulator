@@ -15,9 +15,11 @@ type repositoryStub struct {
 	stored    []byte
 	revisions map[pixspec.Revisao][]byte
 	err       error
+	puts      int
 }
 
 func (r *repositoryStub) Put(_ context.Context, record Record) ([]byte, error) {
+	r.puts++
 	r.record = record
 	if r.err != nil {
 		return nil, r.err
@@ -120,6 +122,33 @@ func TestServiceCreateMapsRepositoryFailure(t *testing.T) {
 	_, err := service.Create(t.Context(), "TXID1234567890123456789012", validRequest())
 	if !errors.Is(err, ErrUnavailable) {
 		t.Errorf("Create() error = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestServiceCreateGenerated(t *testing.T) {
+	repository := &repositoryStub{}
+	service := NewService(repository, time.Now)
+	response, err := service.CreateGenerated(t.Context(), validRequest())
+	if err != nil {
+		t.Fatalf("CreateGenerated() error = %v", err)
+	}
+	if !txIDPattern.MatchString(response.Txid) || len(response.Txid) != 32 {
+		t.Errorf("CreateGenerated().Txid = %q, want 32 alphanumeric characters", response.Txid)
+	}
+	if repository.record.TxID != response.Txid {
+		t.Errorf("CreateGenerated() persisted txid = %q, want %q", repository.record.TxID, response.Txid)
+	}
+}
+
+func TestServiceCreateGeneratedExhaustsCollisions(t *testing.T) {
+	repository := &repositoryStub{err: ErrConflict}
+	service := NewService(repository, time.Now)
+	_, err := service.CreateGenerated(t.Context(), validRequest())
+	if !errors.Is(err, ErrUnavailable) {
+		t.Errorf("CreateGenerated() error = %v, want ErrUnavailable", err)
+	}
+	if repository.puts != 3 {
+		t.Errorf("CreateGenerated() attempts = %d, want 3", repository.puts)
 	}
 }
 

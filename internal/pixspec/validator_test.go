@@ -73,3 +73,32 @@ func TestValidatorValidateCobRevise(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatorValidateCobGenerate(t *testing.T) {
+	spec, err := os.ReadFile("../../api/openapi/bacen/pix-2.10.0.yaml")
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	validator, err := NewValidator(spec)
+	if err != nil {
+		t.Fatalf("NewValidator() error = %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "valid", body: `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`},
+		{name: "missing key", body: `{"calendario":{},"valor":{"original":"10.00"}}`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := validator.ValidateCobGenerate([]byte(tt.body))
+			if gotErr := err != nil; gotErr != tt.wantErr {
+				t.Errorf("ValidateCobGenerate(%q) error = %v, want error presence = %t", tt.body, err, tt.wantErr)
+			}
+		})
+	}
+}

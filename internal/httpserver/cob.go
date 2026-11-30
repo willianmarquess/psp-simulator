@@ -15,6 +15,10 @@ type CobCreator interface {
 	Create(context.Context, string, pixspec.CobSolicitada) (pixspec.CobGerada, error)
 }
 
+type CobGenerator interface {
+	CreateGenerated(context.Context, pixspec.CobSolicitada) (pixspec.CobGerada, error)
+}
+
 type CobReader interface {
 	Get(context.Context, string, *pixspec.Revisao) (pixspec.CobCompleta, error)
 }
@@ -25,13 +29,38 @@ type CobReviser interface {
 
 type CobRequestValidator interface {
 	ValidateCobCreate([]byte) (pixspec.CobSolicitada, error)
+	ValidateCobGenerate([]byte) (pixspec.CobSolicitada, error)
 	ValidateCobRevise([]byte) (pixspec.CobRevisada, error)
 }
 
-func registerCobRoutes(app *fiber.App, creator CobCreator, reader CobReader, reviser CobReviser, validator CobRequestValidator) {
+func registerCobRoutes(app *fiber.App, creator CobCreator, generator CobGenerator, reader CobReader, reviser CobReviser, validator CobRequestValidator) {
 	app.Put("/cob/:txid", createCob(creator, validator))
+	app.Post("/cob", createGeneratedCob(generator, validator))
 	app.Get("/cob/:txid", getCob(reader))
 	app.Patch("/cob/:txid", reviseCob(reviser, validator))
+}
+
+func createGeneratedCob(generator CobGenerator, validator CobRequestValidator) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		request, err := validator.ValidateCobGenerate(c.Body())
+		if err != nil {
+			return newAPIError(fiber.StatusBadRequest, "RequisicaoInvalida", "Requisição Inválida", "O corpo da requisição não respeita o contrato da API Pix")
+		}
+
+		response, err := generator.CreateGenerated(c.Context(), request)
+		if err != nil {
+			switch {
+			case errors.Is(err, cob.ErrInvalid):
+				return newAPIError(fiber.StatusBadRequest, "RequisicaoInvalida", "Requisição Inválida", "Os dados fornecidos não respeitam o contrato da API Pix")
+			case errors.Is(err, cob.ErrUnavailable):
+				return newAPIError(fiber.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço Indisponível", "O serviço não está disponível no momento")
+			default:
+				return err
+			}
+		}
+
+		return c.Status(fiber.StatusCreated).JSON(response)
+	}
 }
 
 func reviseCob(reviser CobReviser, validator CobRequestValidator) fiber.Handler {
