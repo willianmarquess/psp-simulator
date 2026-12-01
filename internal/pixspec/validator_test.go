@@ -21,6 +21,8 @@ func TestValidatorValidateCobCreate(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "valid", body: `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`},
+		{name: "valid cpf debtor", body: `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"},"devedor":{"cpf":"12345678901","nome":"Teste"}}`},
+		{name: "valid cnpj debtor", body: `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"},"devedor":{"cnpj":"12345678000199","nome":"Teste"}}`},
 		{name: "missing chave", body: `{"calendario":{},"valor":{"original":"10.00"}}`, wantErr: true},
 		{name: "invalid amount", body: `{"calendario":{},"chave":"key","valor":{"original":"10"}}`, wantErr: true},
 		{name: "invalid debtor", body: `{"calendario":{},"chave":"key","valor":{"original":"10.00"},"devedor":{"cpf":"123","nome":"Teste"}}`, wantErr: true},

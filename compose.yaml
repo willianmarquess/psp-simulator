@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "${PSP_POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d psp_simulator"]
       interval: 5s
@@ -14,6 +14,40 @@ services:
       retries: 10
     volumes:
       - postgres-data:/var/lib/postgresql/data
+
+  app:
+    build:
+      context: .
+      target: runtime
+    environment:
+      PSP_ENVIRONMENT: docker
+      PSP_HTTP_ADDR: :8080
+      PSP_DATABASE_URL: postgres://postgres:postgres@postgres:5432/psp_simulator?sslmode=disable
+      PSP_SPEC_PATH: api/openapi/bacen/pix-2.10.0.yaml
+      PSP_MIGRATIONS_PATH: internal/postgres/migrations
+    ports:
+      - "${PSP_HTTP_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/readyz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  integration:
+    build:
+      context: .
+      target: test
+    environment:
+      PSP_INTEGRATION_BASE_URL: http://app:8080
+    depends_on:
+      app:
+        condition: service_healthy
+    profiles:
+      - test
 
 volumes:
   postgres-data:

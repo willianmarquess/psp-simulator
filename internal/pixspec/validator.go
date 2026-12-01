@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 )
@@ -18,6 +19,12 @@ func NewValidator(spec []byte) (*Validator, error) {
 	document, err := openapi3.NewLoader().LoadFromData(spec)
 	if err != nil {
 		return nil, fmt.Errorf("load OpenAPI validator: %w", err)
+	}
+	if document.Components != nil {
+		normalizeSchemaPatterns(document.Components.Schemas)
+	}
+	if document.Paths == nil {
+		return nil, fmt.Errorf("load Cob creation schema: paths not found")
 	}
 	path := document.Paths.Find("/cob/{txid}")
 	if path == nil || path.Put == nil || path.Put.RequestBody == nil || path.Put.RequestBody.Value == nil {
@@ -53,6 +60,45 @@ func NewValidator(spec []byte) (*Validator, error) {
 	}
 
 	return &Validator{cobCreate: createMedia.Schema.Value, cobGenerate: generateMedia.Schema.Value, cobRevise: reviseMedia.Schema.Value}, nil
+}
+
+func normalizeSchemaPatterns(schemas openapi3.Schemas) {
+	visited := make(map[*openapi3.Schema]struct{})
+	var walkRef func(*openapi3.SchemaRef)
+	var walk func(*openapi3.Schema)
+	walkRef = func(ref *openapi3.SchemaRef) {
+		if ref != nil {
+			walk(ref.Value)
+		}
+	}
+	walk = func(schema *openapi3.Schema) {
+		if schema == nil {
+			return
+		}
+		if _, ok := visited[schema]; ok {
+			return
+		}
+		visited[schema] = struct{}{}
+		if strings.HasPrefix(schema.Pattern, "/^") && strings.HasSuffix(schema.Pattern, "$/") {
+			schema.Pattern = strings.TrimSuffix(strings.TrimPrefix(schema.Pattern, "/"), "/")
+		}
+		for _, refs := range []openapi3.SchemaRefs{schema.OneOf, schema.AnyOf, schema.AllOf, schema.PrefixItems} {
+			for _, ref := range refs {
+				walkRef(ref)
+			}
+		}
+		for _, refs := range []openapi3.Schemas{schema.Properties, schema.PatternProperties, schema.DependentSchemas, schema.Defs} {
+			for _, ref := range refs {
+				walkRef(ref)
+			}
+		}
+		for _, ref := range []*openapi3.SchemaRef{schema.Not, schema.Items, schema.Contains, schema.PropertyNames, schema.If, schema.Then, schema.Else, schema.ContentSchema, schema.AdditionalProperties.Schema} {
+			walkRef(ref)
+		}
+	}
+	for _, ref := range schemas {
+		walkRef(ref)
+	}
 }
 
 func (v *Validator) ValidateCobGenerate(body []byte) (CobSolicitada, error) {
