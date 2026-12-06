@@ -3,18 +3,29 @@ package httpserver
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
 	"github.com/gofiber/contrib/v3/prometheus"
 	"github.com/gofiber/contrib/v3/swaggerui"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/recover"
+	"github.com/willianmarquess/psp-simulator/internal/identity"
+	"github.com/willianmarquess/psp-simulator/internal/pix"
 	"github.com/willianmarquess/psp-simulator/internal/pixspec"
-	"log/slog"
-	"net/http"
-	"time"
+	"github.com/willianmarquess/psp-simulator/internal/qrcode"
+	"github.com/willianmarquess/psp-simulator/internal/simulator"
 )
 
 type ReadinessCheck func(context.Context) error
 type Config struct {
+	SimulationStore  SimulationStore
+	WebhookPolicy    simulator.WebhookPolicy
+	PixService       *pix.Service
+	PayloadReader    PayloadReader
+	QRSigner         *qrcode.Signer
+	Clients          []identity.Client
 	ServiceName      string
 	Addr             string
 	ShutdownTimeout  time.Duration
@@ -66,7 +77,7 @@ func newAPIError(status int, typeID, title, detail string) error {
 func New(cfg Config) *Server {
 	server := &Server{addr: cfg.Addr, shutdownTimeout: cfg.ShutdownTimeout, readinessTimeout: cfg.ReadinessTimeout, checkReadiness: cfg.CheckReadiness}
 	errorHandler := server.errorHandler(cfg.Logger)
-	server.app = fiber.New(fiber.Config{AppName: cfg.ServiceName, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, ErrorHandler: errorHandler})
+	server.app = fiber.New(fiber.Config{AppName: cfg.ServiceName, BodyLimit: 64 * 1024, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, ErrorHandler: errorHandler})
 	server.app.Use(requestLogger(cfg.Logger, errorHandler))
 	server.app.Use(prometheus.New(prometheus.Config{ServiceName: cfg.ServiceName, MetricsPath: "/metrics", SkipURIs: []string{"/healthz", "/readyz"}}))
 	server.app.Use(recover.New())
@@ -76,10 +87,23 @@ func New(cfg Config) *Server {
 		c.Set(fiber.HeaderContentType, "application/yaml")
 		return c.Send(cfg.Spec)
 	})
+	if cfg.PayloadReader != nil && cfg.QRSigner != nil {
+		registerPayloadRoutes(server.app, cfg.PayloadReader, cfg.QRSigner)
+	}
+	if cfg.PixService != nil {
+		registerPixRoutes(server.app, cfg.PixService, cfg.Clients)
+		if cfg.SimulationStore != nil {
+			registerSimulationRoutes(server.app, cfg)
+			registerWebhookRoutes(server.app, cfg)
+		}
+	}
 	if cfg.CobCreator != nil && cfg.CobGenerator != nil && cfg.CobReader != nil && cfg.CobReviser != nil && cfg.CobLister != nil && cfg.CobValidator != nil {
+		server.app.Use("/cob", authenticate(cfg.Clients, "cob"))
 		registerCobRoutes(server.app, cfg.CobCreator, cfg.CobGenerator, cfg.CobReader, cfg.CobReviser, cfg.CobLister, cfg.CobValidator)
 	}
-	server.app.Use(swaggerui.New(swaggerui.Config{BasePath: "/", Path: "docs", Title: "PSP Simulator - Pix API", FileContent: cfg.Spec}))
+	if len(cfg.Spec) > 0 {
+		server.app.Use(swaggerui.New(swaggerui.Config{BasePath: "/", Path: "docs", Title: "PSP Simulator - Pix API", FileContent: cfg.Spec}))
+	}
 	return server
 }
 func (s *Server) Listen(ctx context.Context) error {
@@ -92,7 +116,7 @@ func (s *Server) health(serviceName string) fiber.Handler {
 	}
 }
 func (s *Server) readiness(c fiber.Ctx) error {
-	ctx, cancel := context.WithTimeout(context.Background(), s.readinessTimeout)
+	ctx, cancel := context.WithTimeout(c.Context(), s.readinessTimeout)
 	defer cancel()
 	if err := s.checkReadiness(ctx); err != nil {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "service is not ready")
@@ -117,9 +141,13 @@ func (s *Server) errorHandler(logger *slog.Logger) fiber.ErrorHandler {
 			status = fiberErr.Code
 			title = http.StatusText(status)
 		}
-		logger.ErrorContext(context.Background(), "request failed", "method", c.Method(), "path", c.Path(), "status", status, "error", err)
+		level := slog.LevelWarn
+		if status >= 500 {
+			level = slog.LevelError
+		}
+		logger.Log(c.Context(), level, "request failed", "method", c.Method(), "route", c.Route().Path, "status", status, "error", err)
 		c.Set(fiber.HeaderContentType, "application/problem+json")
-		return c.Status(status).JSON(problem{Type: typeID, Title: title, Status: status, Detail: detail, Instance: c.Path()})
+		return c.Status(status).JSON(problem{Type: typeID, Title: title, Status: status, Detail: detail, Instance: c.Path()}, "application/problem+json")
 	}
 }
 func requestLogger(logger *slog.Logger, errorHandler fiber.ErrorHandler) fiber.Handler {
@@ -129,7 +157,7 @@ func requestLogger(logger *slog.Logger, errorHandler fiber.ErrorHandler) fiber.H
 		if err != nil {
 			err = errorHandler(c, err)
 		}
-		logger.InfoContext(context.Background(), "request completed", "method", c.Method(), "route", c.Route().Path, "status", c.Response().StatusCode(), "duration_ms", time.Since(started).Milliseconds())
+		logger.InfoContext(c.Context(), "request completed", "method", c.Method(), "route", c.Route().Path, "status", c.Response().StatusCode(), "duration_ms", time.Since(started).Milliseconds())
 		return err
 	}
 }

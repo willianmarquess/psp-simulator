@@ -1,12 +1,17 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/willianmarquess/psp-simulator/internal/identity"
+	"github.com/willianmarquess/psp-simulator/internal/simulator"
 )
 
 const (
@@ -23,12 +28,15 @@ const (
 )
 
 type Config struct {
-	ServiceName string
-	Environment string
-	HTTP        HTTP
-	Database    Database
-	Migrations  Migrations
-	Log         Log
+	WebhookPolicy simulator.WebhookPolicy
+	Clients       []identity.Client
+	PublicURL     string
+	ServiceName   string
+	Environment   string
+	HTTP          HTTP
+	Database      Database
+	Migrations    Migrations
+	Log           Log
 }
 type HTTP struct {
 	Addr             string
@@ -83,6 +91,47 @@ func Load() (Config, error) {
 	if strings.TrimSpace(cfg.Database.URL) == "" {
 		return Config{}, fmt.Errorf("PSP_DATABASE_URL must not be empty")
 	}
+	// This binary is a simulator. Reject deployment profiles which could
+	// accidentally present local test credentials as production OAuth/mTLS.
+	if cfg.Environment != "development" && cfg.Environment != "docker" && cfg.Environment != "test" {
+		return Config{}, fmt.Errorf("unsupported simulator environment")
+	}
+	cfg.PublicURL = strings.TrimRight(env("PSP_PUBLIC_URL", "http://localhost:8080"), "/")
+	u, err := url.Parse(cfg.PublicURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || len(u.Host)+36 > 77 {
+		return Config{}, fmt.Errorf("invalid PSP_PUBLIC_URL")
+	}
+	const localClients = `[{"receiver":"default","token":"simulator-dev-token","keys":["123e4567-e12b-12d1-a456-426655440000"],"scopes":["cob.read","cob.write","pix.read","pix.write","webhook.read","webhook.write","simulator.write"]},{"receiver":"second","token":"simulator-second-token","keys":["123e4567-e12b-12d1-a456-426655440001"],"scopes":["cob.read","cob.write","pix.read","pix.write","webhook.read","webhook.write","simulator.write"]}]`
+	clientsJSON := strings.TrimSpace(os.Getenv("PSP_CLIENTS"))
+	if clientsJSON == "" {
+		clientsJSON = localClients
+	}
+	if err := json.Unmarshal([]byte(clientsJSON), &cfg.Clients); err != nil || len(cfg.Clients) == 0 {
+		return Config{}, fmt.Errorf("invalid PSP_CLIENTS")
+	}
+	tokens := make(map[string]bool)
+	keys := make(map[string]string)
+	for _, client := range cfg.Clients {
+		if client.Receiver == "" || len(client.Token) < 16 || tokens[client.Token] || len(client.Keys) == 0 {
+			return Config{}, fmt.Errorf("invalid simulator client")
+		}
+		tokens[client.Token] = true
+		for _, key := range client.Keys {
+			if key == "" || len(key) > 77 || (keys[key] != "" && keys[key] != client.Receiver) {
+				return Config{}, fmt.Errorf("invalid receiver key ownership")
+			}
+			keys[key] = client.Receiver
+		}
+	}
+	cfg.WebhookPolicy.Hosts = strings.Split(env("PSP_WEBHOOK_ALLOWED_HOSTS", ""), ",")
+	for i, host := range cfg.WebhookPolicy.Hosts {
+		cfg.WebhookPolicy.Hosts[i] = strings.TrimSpace(host)
+	}
+	allowHTTP, err := strconv.ParseBool(env("PSP_WEBHOOK_ALLOW_HTTP", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid PSP_WEBHOOK_ALLOW_HTTP")
+	}
+	cfg.WebhookPolicy.AllowHTTP = allowHTTP
 	return cfg, nil
 }
 func env(name, fallback string) string {

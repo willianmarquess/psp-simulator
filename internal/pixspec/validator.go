@@ -63,6 +63,14 @@ func NewValidator(spec []byte) (*Validator, error) {
 }
 
 func normalizeSchemaPatterns(schemas openapi3.Schemas) {
+	// PayloadLocationCob requires an undeclared tipoCob which the generated
+	// request model cannot represent. The location's persisted type is authoritative.
+	if ref := schemas["PayloadLocationCob"]; ref != nil && ref.Value != nil {
+		ref.Value.Required = []string{"id"}
+		kind := openapi3.NewStringSchema()
+		kind.Enum = []any{"cob"}
+		ref.Value.Properties["tipoCob"] = &openapi3.SchemaRef{Value: kind}
+	}
 	visited := make(map[*openapi3.Schema]struct{})
 	var walkRef func(*openapi3.SchemaRef)
 	var walk func(*openapi3.Schema)
@@ -79,6 +87,19 @@ func normalizeSchemaPatterns(schemas openapi3.Schemas) {
 			return
 		}
 		visited[schema] = struct{}{}
+		// The official withdrawal oneOf lacks required group names. Without
+		// these, both branches match a valid single group. Adapt only the
+		// loaded schema; preserve the original document and its checksum.
+		if len(schema.OneOf) == 2 {
+			first, second := schema.OneOf[0].Value, schema.OneOf[1].Value
+			if first != nil && second != nil && first.Properties["saque"] != nil && second.Properties["troco"] != nil {
+				first.Required = []string{"saque"}
+				second.Required = []string{"troco"}
+				// A payload containing both groups must match neither branch.
+				first.Not = &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"troco"}}}
+				second.Not = &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"saque"}}}
+			}
+		}
 		if strings.HasPrefix(schema.Pattern, "/^") && strings.HasSuffix(schema.Pattern, "$/") {
 			schema.Pattern = strings.TrimSuffix(strings.TrimPrefix(schema.Pattern, "/"), "/")
 		}

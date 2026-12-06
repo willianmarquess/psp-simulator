@@ -1,0 +1,152 @@
+{
+  "versao": 1,
+  "cenarios": [
+    {
+      "id": "cob-ativa",
+      "descricao": "Cobrança sem pagamento automático; pagamento manual disponível.",
+      "configuracao": {"nome": "Básico - cobrança ativa", "valor": "10.01", "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 86400}, "valor": {"original": "10.01"}},
+      "pagamentoManual": {},
+      "devolucoes": []
+    },
+    {
+      "id": "cob-expira",
+      "descricao": "Expira por validade após 8 segundos; registro permanece ATIVA, sem webhook de expiração.",
+      "configuracao": {"nome": "Básico - expiração por prazo", "valor": "10.02", "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 8}, "valor": {"original": "10.02"}},
+      "aguardarExpiracao": true,
+      "devolucoes": []
+    },
+    {
+      "id": "cob-remocao",
+      "descricao": "Gateway remove a cobrança por PATCH; não gera callback de pagamento.",
+      "configuracao": {"nome": "Básico - remoção pelo gateway", "valor": "10.03", "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.03"}},
+      "patchGateway": {"status": "REMOVIDA_PELO_USUARIO_RECEBEDOR"},
+      "devolucoes": []
+    },
+    {
+      "id": "cob-automatica",
+      "descricao": "Pagamento após 3 segundos e callback de recebimento para o gateway.",
+      "configuracao": {"nome": "Básico - pagamento automático", "valor": "10.04", "pagamentoAposSegundos": 3, "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.04"}},
+      "devolucoes": []
+    },
+    {
+      "id": "cob-antes-expirar",
+      "descricao": "Pagamento 3 segundos antes da validade de 12 segundos, aproximadamente no segundo 9.",
+      "configuracao": {"nome": "Básico - pagamento antes de expirar", "valor": "10.05", "pagamentoAntesExpirarSegundos": 3, "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 12}, "valor": {"original": "10.05"}},
+      "devolucoes": []
+    },
+    {
+      "id": "cob-validade-patch",
+      "descricao": "Gateway encurta a validade total para 1 segundo desde a criação; após isso pagamento é recusado.",
+      "configuracao": {"nome": "Básico - validade alterada pelo gateway", "valor": "10.06", "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.06"}},
+      "patchGateway": {"calendario": {"expiracao": 1}},
+      "aguardarExpiracao": true,
+      "devolucoes": []
+    },
+    {
+      "id": "dev-sincrona",
+      "descricao": "Pagamento automático; solicitação de devolução já responde DEVOLVIDO e produz callback final.",
+      "configuracao": {"nome": "Básico - devolução síncrona", "valor": "10.11", "pagamentoAposSegundos": 3, "devolucaoModo": "SINCRONO"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.11"}},
+      "devolucoes": [{"id": "parcial", "corpo": {"valor": "2.00", "natureza": "ORIGINAL"}}]
+    },
+    {
+      "id": "dev-assincrona",
+      "descricao": "Devolução responde EM_PROCESSAMENTO; depois de 3 segundos passa a DEVOLVIDO e notifica.",
+      "configuracao": {"nome": "Básico - devolução assíncrona", "valor": "10.12", "pagamentoAposSegundos": 3, "devolucaoModo": "ASSINCRONO", "devolucaoAposSegundos": 3},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.12"}},
+      "devolucoes": [{"id": "parcial", "corpo": {"valor": "2.00", "natureza": "ORIGINAL"}}]
+    },
+    {
+      "id": "dev-manual",
+      "descricao": "Devolução fica EM_PROCESSAMENTO até concluir pela rota administrativa.",
+      "configuracao": {"nome": "Básico - devolução manual", "valor": "10.13", "pagamentoAposSegundos": 3, "devolucaoModo": "MANUAL"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.13"}},
+      "devolucoes": [{"id": "parcial", "corpo": {"valor": "2.00", "natureza": "ORIGINAL"}, "conclusaoManual": {"status": "DEVOLVIDO"}}]
+    },
+    {
+      "id": "dev-nao-realizada",
+      "descricao": "Devolução passa por EM_PROCESSAMENTO e termina NAO_REALIZADO, liberando a reserva e notificando.",
+      "configuracao": {"nome": "Básico - devolução não realizada", "valor": "10.14", "pagamentoAposSegundos": 3, "devolucaoModo": "ASSINCRONO", "devolucaoAposSegundos": 3, "devolucaoResultado": "NAO_REALIZADO"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.14"}},
+      "devolucoes": [{"id": "falha", "corpo": {"valor": "2.00", "natureza": "ORIGINAL"}}]
+    },
+    {
+      "id": "dev-espontanea",
+      "descricao": "Após pagamento automático, devolução de 2.00 nasce sem solicitação do gateway e chega pelo webhook.",
+      "configuracao": {"nome": "Básico - devolução espontânea", "valor": "10.15", "pagamentoAposSegundos": 3, "devolucaoModo": "MANUAL", "devolucaoEspontanea": {"aposSegundos": 3, "valor": "2.00", "natureza": "ORIGINAL"}},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "10.15"}},
+      "devolucoes": []
+    },
+    {
+      "id": "saque-sincrono",
+      "descricao": "Pix Saque com original zero; devolução síncrona parcial da retirada.",
+      "configuracao": {"nome": "Básico - saque e devolução síncrona", "valor": "20.11", "pagamentoAposSegundos": 3, "devolucaoModo": "SINCRONO"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "0.00", "retirada": {"saque": {"valor": "20.11", "modalidadeAgente": "AGFSS", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": [{"id": "saque", "corpo": {"valor": "5.00", "natureza": "RETIRADA"}}]
+    },
+    {
+      "id": "saque-assincrono",
+      "descricao": "Pix Saque com devolução da retirada concluída após 3 segundos e notificada.",
+      "configuracao": {"nome": "Básico - saque e devolução assíncrona", "valor": "20.12", "pagamentoAposSegundos": 3, "devolucaoModo": "ASSINCRONO", "devolucaoAposSegundos": 3},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "0.00", "retirada": {"saque": {"valor": "20.12", "modalidadeAgente": "AGFSS", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": [{"id": "saque", "corpo": {"valor": "5.00", "natureza": "RETIRADA"}}]
+    },
+    {
+      "id": "saque-alteravel",
+      "descricao": "Retirada sugerida de 20.13, alterável; pagamento manual de 25.13 e devolução síncrona.",
+      "configuracao": {"nome": "Básico - saque alterável", "valor": "20.13", "devolucaoModo": "SINCRONO"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "0.00", "retirada": {"saque": {"valor": "20.13", "modalidadeAlteracao": 1, "modalidadeAgente": "AGFSS", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "pagamentoManual": {"retirada": "25.13"},
+      "devolucoes": [{"id": "saque", "corpo": {"valor": "5.00", "natureza": "RETIRADA"}}]
+    },
+    {
+      "id": "saque-espontaneo",
+      "descricao": "Pix Saque e devolução espontânea de 5.00 da retirada, sem pedido do gateway.",
+      "configuracao": {"nome": "Básico - devolução espontânea de saque", "valor": "20.14", "pagamentoAposSegundos": 3, "devolucaoModo": "MANUAL", "devolucaoEspontanea": {"aposSegundos": 3, "valor": "5.00", "natureza": "RETIRADA"}},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "0.00", "retirada": {"saque": {"valor": "20.14", "modalidadeAgente": "AGFSS", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": []
+    },
+    {
+      "id": "troco-sincrono",
+      "descricao": "Compra de 20.00 e troco de 10.11; devoluções separadas de compra e retirada.",
+      "configuracao": {"nome": "Básico - troco e devoluções síncronas", "valor": "30.11", "pagamentoAposSegundos": 3, "devolucaoModo": "SINCRONO"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "20.00", "retirada": {"troco": {"valor": "10.11", "modalidadeAgente": "AGTEC", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": [{"id": "compra", "corpo": {"valor": "5.00", "natureza": "ORIGINAL"}}, {"id": "troco", "corpo": {"valor": "5.00", "natureza": "RETIRADA"}}]
+    },
+    {
+      "id": "troco-assincrono",
+      "descricao": "Compra de 20.00 e troco de 10.12; devoluções separadas ficam pendentes e notificam conclusão.",
+      "configuracao": {"nome": "Básico - troco e devoluções assíncronas", "valor": "30.12", "pagamentoAposSegundos": 3, "devolucaoModo": "ASSINCRONO", "devolucaoAposSegundos": 3},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "20.00", "retirada": {"troco": {"valor": "10.12", "modalidadeAgente": "AGTEC", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": [{"id": "compra", "corpo": {"valor": "5.00", "natureza": "ORIGINAL"}}, {"id": "troco", "corpo": {"valor": "5.00", "natureza": "RETIRADA"}}]
+    },
+    {
+      "id": "troco-alteravel",
+      "descricao": "Compra fixa de 20.00; troco sugerido de 10.13 alterado manualmente para 12.13; total pago 32.13.",
+      "configuracao": {"nome": "Básico - troco alterável", "valor": "30.13", "devolucaoModo": "SINCRONO"},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "20.00", "retirada": {"troco": {"valor": "10.13", "modalidadeAlteracao": 1, "modalidadeAgente": "AGTEC", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "pagamentoManual": {"retirada": "12.13"},
+      "devolucoes": [{"id": "compra", "corpo": {"valor": "5.00", "natureza": "ORIGINAL"}}, {"id": "troco", "corpo": {"valor": "5.00", "natureza": "RETIRADA"}}]
+    },
+    {
+      "id": "troco-espontaneo-retirada",
+      "descricao": "Compra de 20.00 e troco de 10.14; devolução espontânea de 5.00 do troco.",
+      "configuracao": {"nome": "Básico - devolução espontânea do troco", "valor": "30.14", "pagamentoAposSegundos": 3, "devolucaoModo": "MANUAL", "devolucaoEspontanea": {"aposSegundos": 3, "valor": "5.00", "natureza": "RETIRADA"}},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "20.00", "retirada": {"troco": {"valor": "10.14", "modalidadeAgente": "AGTEC", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": []
+    },
+    {
+      "id": "troco-espontaneo-compra",
+      "descricao": "Compra de 20.00 e troco de 10.15; devolução espontânea de 5.00 da compra.",
+      "configuracao": {"nome": "Básico - devolução espontânea da compra com troco", "valor": "30.15", "pagamentoAposSegundos": 3, "devolucaoModo": "MANUAL", "devolucaoEspontanea": {"aposSegundos": 3, "valor": "5.00", "natureza": "ORIGINAL"}},
+      "cobranca": {"calendario": {"expiracao": 300}, "valor": {"original": "20.00", "retirada": {"troco": {"valor": "10.15", "modalidadeAgente": "AGTEC", "prestadorDoServicoDeSaque": "12345678"}}}},
+      "devolucoes": []
+    }
+  ]
+}

@@ -6,17 +6,25 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/willianmarquess/psp-simulator/internal/cob"
+	"github.com/willianmarquess/psp-simulator/internal/identity"
 	"github.com/willianmarquess/psp-simulator/internal/pixspec"
 )
 
 type cobCreatorStub struct {
 	err error
+}
+
+func authorizedRequest(method, target string, body io.Reader) *http.Request {
+	request := httptest.NewRequest(method, target, body)
+	request.Header.Set("Authorization", "Bearer simulator-dev-token")
+	return request
 }
 
 type cobValidatorStub struct{}
@@ -118,6 +126,7 @@ func TestOperationalEndpoints(t *testing.T) {
 	ready := true
 	creator := &cobCreatorStub{}
 	server := New(Config{
+		Clients:          []identity.Client{{Receiver: "default", Token: "simulator-dev-token", Scopes: []string{"cob.read", "cob.write"}}},
 		ServiceName:      "test-service",
 		Addr:             ":0",
 		ShutdownTimeout:  time.Second,
@@ -151,7 +160,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			response, err := server.app.Test(httptest.NewRequest("GET", tt.path, nil))
+			response, err := server.app.Test(authorizedRequest("GET", tt.path, nil))
 			if err != nil {
 				t.Fatalf("Test() error = %v", err)
 			}
@@ -167,7 +176,7 @@ func TestOperationalEndpoints(t *testing.T) {
 	}
 
 	ready = false
-	response, err := server.app.Test(httptest.NewRequest("GET", "/readyz", nil))
+	response, err := server.app.Test(authorizedRequest("GET", "/readyz", nil))
 	if err != nil {
 		t.Fatalf("Test() error = %v", err)
 	}
@@ -178,7 +187,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("create cob", func(t *testing.T) {
 		body := `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`
-		request := httptest.NewRequest("PUT", "/cob/TXID1234567890123456789012", strings.NewReader(body))
+		request := authorizedRequest("PUT", "/cob/TXID1234567890123456789012", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response, err := server.app.Test(request)
 		if err != nil {
@@ -196,7 +205,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("create cob with generated txid", func(t *testing.T) {
 		body := `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`
-		request := httptest.NewRequest("POST", "/cob", strings.NewReader(body))
+		request := authorizedRequest("POST", "/cob", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response, err := server.app.Test(request)
 		if err != nil {
@@ -213,7 +222,7 @@ func TestOperationalEndpoints(t *testing.T) {
 	})
 
 	t.Run("invalid generated cob", func(t *testing.T) {
-		request := httptest.NewRequest("POST", "/cob", strings.NewReader(`{"valor":`))
+		request := authorizedRequest("POST", "/cob", strings.NewReader(`{"valor":`))
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -223,7 +232,7 @@ func TestOperationalEndpoints(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadAll() error = %v", err)
 		}
-		if response.StatusCode != 400 || !strings.Contains(string(body), "RequisicaoInvalida") {
+		if response.StatusCode != 400 || !strings.Contains(string(body), "CobOperacaoInvalida") {
 			t.Errorf("POST /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
 		}
 	})
@@ -232,7 +241,7 @@ func TestOperationalEndpoints(t *testing.T) {
 		creator.err = cob.ErrUnavailable
 		t.Cleanup(func() { creator.err = nil })
 		body := `{"calendario":{},"chave":"123e4567-e12b-12d1-a456-426655440000","valor":{"original":"10.00"}}`
-		request := httptest.NewRequest("POST", "/cob", strings.NewReader(body))
+		request := authorizedRequest("POST", "/cob", strings.NewReader(body))
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -245,7 +254,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("invalid cob", func(t *testing.T) {
 		creator.err = cob.ErrInvalid
-		request := httptest.NewRequest("PUT", "/cob/invalid", strings.NewReader(`{"calendario":{},"chave":"key","valor":{"original":"10.00"}}`))
+		request := authorizedRequest("PUT", "/cob/invalid", strings.NewReader(`{"calendario":{},"chave":"key","valor":{"original":"10.00"}}`))
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -255,14 +264,14 @@ func TestOperationalEndpoints(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadAll() error = %v", err)
 		}
-		if response.StatusCode != 400 || !strings.Contains(string(body), "RequisicaoInvalida") {
+		if response.StatusCode != 400 || !strings.Contains(string(body), "CobOperacaoInvalida") {
 			t.Errorf("PUT /cob invalid response = (%d, %q), want 400 problem", response.StatusCode, body)
 		}
 	})
 
 	t.Run("get cob", func(t *testing.T) {
 		creator.err = nil
-		request := httptest.NewRequest("GET", "/cob/TXID1234567890123456789012?revisao=0", nil)
+		request := authorizedRequest("GET", "/cob/TXID1234567890123456789012?revisao=0", nil)
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -278,7 +287,7 @@ func TestOperationalEndpoints(t *testing.T) {
 	})
 
 	t.Run("invalid cob revision", func(t *testing.T) {
-		request := httptest.NewRequest("GET", "/cob/TXID1234567890123456789012?revisao=invalid", nil)
+		request := authorizedRequest("GET", "/cob/TXID1234567890123456789012?revisao=invalid", nil)
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -295,7 +304,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("cob not found", func(t *testing.T) {
 		creator.err = cob.ErrNotFound
-		request := httptest.NewRequest("GET", "/cob/TXID1234567890123456789012", nil)
+		request := authorizedRequest("GET", "/cob/TXID1234567890123456789012", nil)
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -312,7 +321,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("revise cob", func(t *testing.T) {
 		creator.err = nil
-		request := httptest.NewRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":{"original":"20.00"}}`))
+		request := authorizedRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":{"original":"20.00"}}`))
 		request.Header.Set("Content-Type", "application/json")
 		response, err := server.app.Test(request)
 		if err != nil {
@@ -329,7 +338,7 @@ func TestOperationalEndpoints(t *testing.T) {
 	})
 
 	t.Run("invalid cob revision body", func(t *testing.T) {
-		request := httptest.NewRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":`))
+		request := authorizedRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":`))
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -346,7 +355,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("revise missing cob", func(t *testing.T) {
 		creator.err = cob.ErrNotFound
-		request := httptest.NewRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":{"original":"20.00"}}`))
+		request := authorizedRequest("PATCH", "/cob/TXID1234567890123456789012", strings.NewReader(`{"valor":{"original":"20.00"}}`))
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -363,7 +372,7 @@ func TestOperationalEndpoints(t *testing.T) {
 
 	t.Run("list cobs", func(t *testing.T) {
 		creator.err = nil
-		request := httptest.NewRequest("GET", "/cob?inicio=2026-11-29T00:00:00Z&fim=2026-11-30T00:00:00Z", nil)
+		request := authorizedRequest("GET", "/cob?inicio=2026-11-29T00:00:00Z&fim=2026-11-30T00:00:00Z", nil)
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)
@@ -379,7 +388,7 @@ func TestOperationalEndpoints(t *testing.T) {
 	})
 
 	t.Run("list cobs without period", func(t *testing.T) {
-		request := httptest.NewRequest("GET", "/cob", nil)
+		request := authorizedRequest("GET", "/cob", nil)
 		response, err := server.app.Test(request)
 		if err != nil {
 			t.Fatalf("Test() error = %v", err)

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/willianmarquess/psp-simulator/internal/identity"
 	"github.com/willianmarquess/psp-simulator/internal/pixspec"
 )
 
@@ -25,6 +26,7 @@ var (
 	amountPattern       = regexp.MustCompile(`^\d{1,10}\.\d{2}$`)
 	cpfPattern          = regexp.MustCompile(`^\d{11}$`)
 	cnpjPattern         = regexp.MustCompile(`^[0-9A-Z]{14}$`)
+	providerPattern     = regexp.MustCompile(`^[0-9A-Z]{8}$`)
 )
 
 type Record struct {
@@ -76,6 +78,9 @@ func NewService(repository Repository, now func() time.Time) *Service {
 }
 
 func (s *Service) Create(ctx context.Context, txID string, request pixspec.CobSolicitada) (pixspec.CobGerada, error) {
+	if client, ok := identity.FromContext(ctx); ok && !client.Owns(request.Chave) {
+		return pixspec.CobGerada{}, fmt.Errorf("%w: key does not belong to receiver", ErrInvalid)
+	}
 	if err := normalizeAndValidate(txID, &request); err != nil {
 		return pixspec.CobGerada{}, err
 	}
@@ -83,6 +88,9 @@ func (s *Service) Create(ctx context.Context, txID string, request pixspec.CobSo
 	requestJSON, err := json.Marshal(request)
 	if err != nil {
 		return pixspec.CobGerada{}, fmt.Errorf("marshal charge request: %w", err)
+	}
+	if err := validateDocument(requestJSON); err != nil {
+		return pixspec.CobGerada{}, err
 	}
 	createdAt := s.now().UTC()
 	responseJSON, err := buildResponse(requestJSON, txID, createdAt)
@@ -97,7 +105,7 @@ func (s *Service) Create(ctx context.Context, txID string, request pixspec.CobSo
 		CreatedAt:   createdAt,
 	})
 	if err != nil {
-		if errors.Is(err, ErrConflict) {
+		if errors.Is(err, ErrConflict) || errors.Is(err, ErrInvalid) {
 			return pixspec.CobGerada{}, err
 		}
 		return pixspec.CobGerada{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -144,6 +152,9 @@ func (s *Service) Get(ctx context.Context, txID string, revision *pixspec.Revisa
 }
 
 func (s *Service) Revise(ctx context.Context, txID string, request pixspec.CobRevisada) (pixspec.CobGerada, error) {
+	if client, ok := identity.FromContext(ctx); ok && request.Chave != nil && !client.Owns(*request.Chave) {
+		return pixspec.CobGerada{}, fmt.Errorf("%w: key does not belong to receiver", ErrInvalid)
+	}
 	if !txIDPattern.MatchString(txID) {
 		return pixspec.CobGerada{}, ErrNotFound
 	}
@@ -287,6 +298,13 @@ func buildRevision(currentJSON, requestJSON []byte, revisedAt time.Time) (Revisi
 		return Revision{}, fmt.Errorf("marshal current charge comparison: %w", err)
 	}
 	mergeMaps(current, patch)
+	complete, err := json.Marshal(current)
+	if err != nil {
+		return Revision{}, fmt.Errorf("marshal merged charge: %w", err)
+	}
+	if err := validateDocument(complete); err != nil {
+		return Revision{}, err
+	}
 	if location, ok := current["loc"].(map[string]any); ok {
 		location["tipoCob"] = string(pixspec.CobGeradaLocTipoCobCob)
 		if _, exists := location["criacao"]; !exists {
@@ -318,7 +336,7 @@ func mergeMaps(target, patch map[string]any) {
 	for key, value := range patch {
 		patchMap, patchIsMap := value.(map[string]any)
 		targetMap, targetIsMap := target[key].(map[string]any)
-		if patchIsMap && targetIsMap {
+		if patchIsMap && targetIsMap && key != "devedor" && key != "retirada" {
 			mergeMaps(targetMap, patchMap)
 			continue
 		}

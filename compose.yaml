@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "${PSP_POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${PSP_POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d psp_simulator"]
       interval: 5s
@@ -25,8 +25,12 @@ services:
       PSP_DATABASE_URL: postgres://postgres:postgres@postgres:5432/psp_simulator?sslmode=disable
       PSP_SPEC_PATH: api/openapi/bacen/pix-2.10.0.yaml
       PSP_MIGRATIONS_PATH: internal/postgres/migrations
+      PSP_PUBLIC_URL: http://localhost:${PSP_HTTP_PORT:-8080}
+      PSP_WEBHOOK_ALLOWED_HOSTS: ${PSP_WEBHOOK_ALLOWED_HOSTS:-integration}
+      PSP_WEBHOOK_ALLOW_HTTP: ${PSP_WEBHOOK_ALLOW_HTTP:-true}
+      PSP_CLIENTS: ${PSP_CLIENTS:-}
     ports:
-      - "${PSP_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${PSP_HTTP_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,6 +47,8 @@ services:
       target: test
     environment:
       PSP_INTEGRATION_BASE_URL: http://app:8080
+      PSP_INTEGRATION_REQUIRED: "true"
+      PSP_INTEGRATION_WEBHOOK_URL: http://integration:9091/hooks
     depends_on:
       app:
         condition: service_healthy

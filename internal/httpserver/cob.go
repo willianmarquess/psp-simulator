@@ -118,14 +118,14 @@ func createGeneratedCob(generator CobGenerator, validator CobRequestValidator) f
 	return func(c fiber.Ctx) error {
 		request, err := validator.ValidateCobGenerate(c.Body())
 		if err != nil {
-			return newAPIError(fiber.StatusBadRequest, "RequisicaoInvalida", "Requisição Inválida", "O corpo da requisição não respeita o contrato da API Pix")
+			return newAPIError(fiber.StatusBadRequest, "CobOperacaoInvalida", "Requisição Inválida", "O corpo da requisição não respeita o contrato da API Pix")
 		}
 
 		response, err := generator.CreateGenerated(c.Context(), request)
 		if err != nil {
 			switch {
 			case errors.Is(err, cob.ErrInvalid):
-				return newAPIError(fiber.StatusBadRequest, "RequisicaoInvalida", "Requisição Inválida", "Os dados fornecidos não respeitam o contrato da API Pix")
+				return newAPIError(fiber.StatusBadRequest, "CobOperacaoInvalida", "Requisição Inválida", "Os dados fornecidos não respeitam o contrato da API Pix")
 			case errors.Is(err, cob.ErrUnavailable):
 				return newAPIError(fiber.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço Indisponível", "O serviço não está disponível no momento")
 			default:
@@ -166,14 +166,14 @@ func createCob(creator CobCreator, validator CobRequestValidator) fiber.Handler 
 	return func(c fiber.Ctx) error {
 		request, err := validator.ValidateCobCreate(c.Body())
 		if err != nil {
-			return newAPIError(fiber.StatusBadRequest, "RequisicaoInvalida", "Requisição Inválida", "O corpo da requisição não respeita o contrato da API Pix")
+			return newAPIError(fiber.StatusBadRequest, "CobOperacaoInvalida", "Requisição Inválida", "O corpo da requisição não respeita o contrato da API Pix")
 		}
 
 		response, err := creator.Create(c.Context(), c.Params("txid"), request)
 		if err != nil {
 			switch {
 			case errors.Is(err, cob.ErrInvalid), errors.Is(err, cob.ErrConflict):
-				return newAPIError(fiber.StatusBadRequest, "RequisicaoInvalida", "Requisição Inválida", "Os parâmetros fornecidos não respeitam o contrato da API Pix")
+				return newAPIError(fiber.StatusBadRequest, "CobOperacaoInvalida", "Requisição Inválida", "Os parâmetros fornecidos não respeitam o contrato da API Pix")
 			case errors.Is(err, cob.ErrUnavailable):
 				return newAPIError(fiber.StatusServiceUnavailable, "ServicoIndisponivel", "Serviço Indisponível", "O serviço não está disponível no momento")
 			default:

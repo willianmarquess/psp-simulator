@@ -67,6 +67,10 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 }
 func clearConfigEnvironment(t *testing.T) {
 	t.Helper()
+	t.Setenv("PSP_CLIENTS", "")
+	t.Setenv("PSP_PUBLIC_URL", "http://localhost:8080")
+	t.Setenv("PSP_WEBHOOK_ALLOWED_HOSTS", "")
+	t.Setenv("PSP_WEBHOOK_ALLOW_HTTP", "false")
 	for _, key := range []string{"PSP_SERVICE_NAME", "PSP_ENVIRONMENT", "PSP_HTTP_ADDR", "PSP_DATABASE_URL", "PSP_DATABASE_MAX_CONNS", "PSP_DATABASE_MIN_CONNS", "PSP_DATABASE_CONNECT_TIMEOUT", "PSP_SHUTDOWN_TIMEOUT", "PSP_READINESS_TIMEOUT", "PSP_LOG_LEVEL", "PSP_SPEC_PATH", "PSP_MIGRATIONS_PATH"} {
 		t.Setenv(key, "")
 	}

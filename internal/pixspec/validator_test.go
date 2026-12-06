@@ -62,6 +62,8 @@ func TestValidatorValidateCobRevise(t *testing.T) {
 	}{
 		{name: "amount", body: `{"valor":{"original":"20.00"}}`},
 		{name: "removal", body: `{"status":"REMOVIDA_PELO_USUARIO_RECEBEDOR"}`},
+		{name: "location id only", body: `{"loc":{"id":42}}`},
+		{name: "wrong location type", body: `{"loc":{"id":42,"tipoCob":"cobv"}}`, wantErr: true},
 		{name: "invalid amount", body: `{"valor":{"original":"20"}}`, wantErr: true},
 		{name: "invalid status", body: `{"status":"ATIVA"}`, wantErr: true},
 	}

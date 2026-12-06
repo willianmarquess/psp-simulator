@@ -18,6 +18,7 @@ import (
 type client struct {
 	baseURL string
 	http    *http.Client
+	token   string
 }
 
 type response struct {
@@ -61,6 +62,9 @@ type listResponse struct {
 func TestCobAPIIntegration(t *testing.T) {
 	baseURL := os.Getenv("PSP_INTEGRATION_BASE_URL")
 	if baseURL == "" {
+		if os.Getenv("PSP_INTEGRATION_REQUIRED") == "true" {
+			t.Fatal("PSP_INTEGRATION_BASE_URL required")
+		}
 		t.Skip("PSP_INTEGRATION_BASE_URL is not set")
 	}
 	api := client{baseURL: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: 5 * time.Second}}
@@ -87,7 +91,7 @@ func TestCobAPIIntegration(t *testing.T) {
 		if len(got.TxID) != 32 {
 			t.Errorf("POST /cob txid length = %d, want 32", len(got.TxID))
 		}
-		assertStatusContains(t, api.do(t, http.MethodPost, "/cob", []byte(`{"valor":`)), http.StatusBadRequest, "RequisicaoInvalida")
+		assertStatusContains(t, api.do(t, http.MethodPost, "/cob", []byte(`{"valor":`)), http.StatusBadRequest, "CobOperacaoInvalida")
 	})
 
 	var created cobResponse
@@ -96,7 +100,7 @@ func TestCobAPIIntegration(t *testing.T) {
 		if created.TxID != txID || created.Revision != 0 || created.Status != "ATIVA" || created.Amount.Original != "10.00" || created.Calendar.Expiration != 86400 {
 			t.Errorf("PUT /cob/%s response = %+v, want active revision 0 with amount 10.00 and expiration 86400", txID, created)
 		}
-		assertStatusContains(t, api.do(t, http.MethodPut, "/cob/short", requestBody), http.StatusBadRequest, "RequisicaoInvalida")
+		assertStatusContains(t, api.do(t, http.MethodPut, "/cob/short", requestBody), http.StatusBadRequest, "CobOperacaoInvalida")
 		business := decodeCob(t, api.do(t, http.MethodPut, "/cob/"+businessTxID, businessBody), http.StatusCreated)
 		if business.TxID != businessTxID || business.Status != "ATIVA" {
 			t.Errorf("PUT /cob/%s response = %+v, want active business charge", businessTxID, business)
@@ -108,7 +112,7 @@ func TestCobAPIIntegration(t *testing.T) {
 		if got.TxID != created.TxID || !got.Calendar.Creation.Equal(created.Calendar.Creation) || got.Revision != created.Revision {
 			t.Errorf("idempotent PUT /cob/%s response = %+v, want original response %+v", txID, got, created)
 		}
-		assertStatusContains(t, api.do(t, http.MethodPut, "/cob/"+txID, changedBody), http.StatusBadRequest, "RequisicaoInvalida")
+		assertStatusContains(t, api.do(t, http.MethodPut, "/cob/"+txID, changedBody), http.StatusBadRequest, "CobOperacaoInvalida")
 	})
 
 	t.Run("read", func(t *testing.T) {
@@ -136,10 +140,15 @@ func TestCobAPIIntegration(t *testing.T) {
 		}
 		assertStatusContains(t, api.do(t, http.MethodPatch, "/cob/"+txID, []byte(`{}`)), http.StatusBadRequest, "CobOperacaoInvalida")
 		assertStatusContains(t, api.do(t, http.MethodPatch, "/cob/"+missingTxID, []byte(`{"valor":{"original":"20.00"}}`)), http.StatusNotFound, "CobNaoEncontrado")
-		location := decodeCob(t, api.do(t, http.MethodPatch, "/cob/"+txID, []byte(`{"loc":{"id":42,"tipoCob":"cob"}}`)), http.StatusOK)
-		if location.Revision != 1 || location.Location == nil || location.Location.ID != 42 || location.Location.Type != "cob" {
-			t.Errorf("PATCH /cob/%s location response = %+v, want location 42 without revision increment", txID, location)
+		if created.Location == nil {
+			t.Fatal("created charge has no location")
 		}
+		body := fmt.Appendf(nil, `{"loc":{"id":%d}}`, created.Location.ID)
+		location := decodeCob(t, api.do(t, http.MethodPatch, "/cob/"+txID, body), http.StatusOK)
+		if location.Revision != 1 || location.Location == nil || location.Location.ID != created.Location.ID || location.Location.Type != "cob" {
+			t.Errorf("PATCH /cob/%s location response = %+v, want original location without revision increment", txID, location)
+		}
+		assertStatusContains(t, api.do(t, http.MethodPatch, "/cob/"+txID, []byte(`{"loc":{"id":9223372036854775807}}`)), 400, "CobOperacaoInvalida")
 	})
 
 	t.Run("list", func(t *testing.T) {
@@ -156,7 +165,7 @@ func TestCobAPIIntegration(t *testing.T) {
 		if got.Parameters.Pagination.Total != 1 || got.Parameters.Pagination.PageCount != 1 || got.Parameters.Pagination.PageSize != 1 || len(got.Cobs) != 1 || got.Cobs[0].TxID != txID {
 			t.Errorf("GET /cob query response = %+v, want one matching charge %s", got, txID)
 		}
-		businessQuery := url.Values{"inicio": {start}, "fim": {end}, "cnpj": {cnpj}, "locationPresente": {"false"}, "status": {"ATIVA"}}
+		businessQuery := url.Values{"inicio": {start}, "fim": {end}, "cnpj": {cnpj}, "locationPresente": {"true"}, "status": {"ATIVA"}}
 		business := decodeList(t, api.do(t, http.MethodGet, "/cob?"+businessQuery.Encode(), nil), http.StatusOK)
 		if business.Parameters.Pagination.Total != 1 || len(business.Cobs) != 1 || business.Cobs[0].TxID != businessTxID {
 			t.Errorf("GET /cob business query response = %+v, want one matching charge %s", business, businessTxID)
@@ -190,6 +199,11 @@ func (c client) do(t *testing.T, method, path string, body []byte) response {
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	token := c.token
+	if token == "" {
+		token = "simulator-dev-token"
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	res, err := c.http.Do(request)
 	if err != nil {
 		t.Fatalf("Do(%s, %s) error = %v", method, path, err)
@@ -257,6 +271,9 @@ func randomDigits(t *testing.T, length int) string {
 func TestIntegrationConfiguration(t *testing.T) {
 	baseURL := os.Getenv("PSP_INTEGRATION_BASE_URL")
 	if baseURL == "" {
+		if os.Getenv("PSP_INTEGRATION_REQUIRED") == "true" {
+			t.Fatal("PSP_INTEGRATION_BASE_URL required")
+		}
 		t.Skip("PSP_INTEGRATION_BASE_URL is not set")
 	}
 	parsed, err := url.Parse(baseURL)

@@ -3,11 +3,13 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const migrationLockID = int64(712_025_010)
@@ -22,7 +24,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, path string) error {
 		return fmt.Errorf("acquire migration lock: %w", err)
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLockID)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(cleanupCtx, "SELECT pg_advisory_unlock($1)", migrationLockID); err != nil {
+			// A connection with an uncertain session lock must not reenter the pool.
+			_ = conn.Conn().Close(cleanupCtx)
+		}
 	}()
 	if _, err := conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -58,9 +65,7 @@ func applyMigration(ctx context.Context, conn *pgxpool.Conn, path, version strin
 	if err != nil {
 		return fmt.Errorf("begin migration %s: %w", version, err)
 	}
-	defer func() {
-		_ = tx.Rollback(context.Background())
-	}()
+	defer rollback(tx)
 	var applied bool
 	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", version).Scan(&applied); err != nil {
 		return fmt.Errorf("check migration %s: %w", version, err)

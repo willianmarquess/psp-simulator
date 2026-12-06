@@ -1,4 +1,5 @@
 .git
+.artifacts
 .env
 .vscode
 bin
